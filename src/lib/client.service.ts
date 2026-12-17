@@ -1,14 +1,18 @@
 import { config } from '../config';
+import { DeviceParams, deviceConfig, setDeviceParams as setGlobalDeviceParams } from '../device.config';
 import { HTTP } from '@awesome-cordova-plugins/http/ngx';
 import { ParserService } from './parser.service';
 import {
   FriendResp,
   Friendship,
   Graphql,
+  HighlightSummary,
   IPostModels,
   IRawBody,
+  ItemStories,
   LikeResponse,
   MediaType,
+  MyProfile,
   MediaUrls,
   ProductType,
   StoriesGraphQL,
@@ -18,14 +22,14 @@ import {
 } from '../types';
 import { getPostType, shortcodeFormatter, shortcodeToMediaID } from '../utils';
 import { LoginService } from './login.service';
+import { classifyActionError, InstaActionError } from './errors';
 
 export class InstaService {
   loginService: LoginService;
-  private analyticsBaseUrl: string;
 
   /**
    * @param cookie        Optional session cookie for direct Instagram API calls.
-   * @param backendUrl    Backend URL for analytics pings and login.
+   * @param backendUrl    Backend URL for the login (verify).
    *                      Defaults to 'https://reelsaver.appit-online.de' for backward compat.
    *                      Set to 'https://instalytics.appit-online.de' for the instlytics backend.
    * @param loginCfg      Full LoginServiceConfig — if provided, backendUrl is ignored.
@@ -36,8 +40,16 @@ export class InstaService {
     loginCfg?: import('./login.service').LoginServiceConfig
   ) {
     this.cookie = cookie;
-    this.analyticsBaseUrl = loginCfg?.backendUrl ?? backendUrl;
     this.loginService = new LoginService(loginCfg ?? { backendUrl });
+  }
+
+  /**
+   * Replaces the device values (user agent, app version, Bloks version id, x-ig-app-id, device strings) for this
+   * module: InstaService, LoginService/Bloks login and getCookie all use them from now on.
+   */
+  public setDeviceParams(p: DeviceParams): void {
+    setGlobalDeviceParams(p);
+    this.loginService.setDeviceParams(p);
   }
 
   /**
@@ -56,6 +68,50 @@ export class InstaService {
     );
 
     return res?.data || {};
+  }
+
+  /**
+   * the highlights of a profile as a simple list (cover, title, count); open one with getHighlightItems()
+   * @param usernameOrId username, or the numeric user id
+   */
+  public async getHighlightsTray(usernameOrId: string, headers: { [key: string]: string } = {}): Promise<HighlightSummary[]> {
+    const userID = /^\d+$/.test(usernameOrId) ? usernameOrId : await this.getUIdByUsername(usernameOrId, headers);
+    const res = await this.fetchAPI(
+      config.instagram_api_v1,
+      `/highlights/${userID}/highlights_tray/`,
+      {headers},
+    );
+
+    return new ParserService().parseHighlightsTray(res?.data);
+  }
+
+  /**
+   * the stories inside a highlight
+   * @param highlightId the id from getHighlightsTray(), with or without the "highlight:" prefix
+   */
+  public async getHighlightItems(highlightId: string, headers: { [key: string]: string } = {}) {
+    const id = highlightId.startsWith('highlight:') ? highlightId : `highlight:${highlightId}`;
+    const reels = await this.getReelsMedia([id], headers);
+
+    return reels[id] ?? { id, title: '', username: '', media: [] as ItemStories[] };
+  }
+
+  /**
+   * stories of several reels in one request (user ids or "highlight:<id>")
+   */
+  public async getReelsMedia(reelIds: string[], headers: { [key: string]: string } = {}) {
+    const ids = reelIds.filter(Boolean);
+    if (!ids.length) {
+      return {};
+    }
+    const query = ids.map(id => `reel_ids=${encodeURIComponent(id)}`).join('&');
+    const res = await this.fetchAPI(
+      config.instagram_api_v1,
+      `/feed/reels_media/?${query}`,
+      {headers},
+    );
+
+    return new ParserService().parseReelsMedia(res?.data);
   }
 
   /**
@@ -96,6 +152,75 @@ export class InstaService {
     }
 
     return response;
+  }
+
+  /**
+   * the stories of a user id; `own` skips the private-profile check (your own stories carry no friendship status)
+   */
+  public async getStoriesByUserId(userID: string, exportDetails: boolean = false, headers: { [key: string]: string } = {}, own: boolean = false) {
+    const parserService = new ParserService();
+
+    const res = await this.fetchAPI(
+      config.instagram_api_v1,
+      `/feed/user/${userID}/reel_media/`,
+        {headers},
+    );
+    const graphql: StoriesGraphQL = res?.data;
+    const isFollowing = typeof graphql.user?.friendship_status !== 'undefined';
+
+    if (!own && !isFollowing && graphql.user.is_private) {
+      throw new Error('private profile');
+    }
+
+    const response: any = {
+      id: graphql.id,
+      username: graphql.user.username,
+      name: graphql.user.full_name,
+      profilePicture: graphql.user.profile_pic_url,
+      stories_count: graphql.media_count,
+      media: graphql.items.length === 0 ? [] : parserService.parseStories(graphql),
+    };
+
+    if (exportDetails) {
+      response.graphql = graphql;
+    }
+
+    return response;
+  }
+
+  /** your own stories (the ones that are online now) */
+  public async getMyStories(userId: string, headers: { [key: string]: string } = {}) {
+    return this.getStoriesByUserId(userId, false, headers, true);
+  }
+
+  /**
+   * your own profile: name, picture, counts
+   * @param userId the id the login returned (BloksLoginResult.userId)
+   */
+  public async getMyProfile(userId: string, headers: { [key: string]: string } = {}): Promise<MyProfile> {
+    const user = await this.getUserInfoV1(userId, headers);
+
+    return new ParserService().parseProfile(user);
+  }
+
+  /** your own reels (or any user id's), 12 per page; continue with the returned next_max_id */
+  public async fetchUserReelsByUserId(userId: string, maxId: string = '', headers: { [key: string]: string } = {}): Promise<any> {
+    const data: Record<string, string> = { target_user_id: userId, page_size: '12', include_feed_video: 'true' };
+    if (maxId) data['max_id'] = maxId;
+
+    const res = await this.fetchAPI(
+      config.instagram_api_v1,
+      `/clips/user/`,
+      {headers, method: 'POST', data},
+    );
+    const items: any[] = Array.isArray(res?.data?.items) ? res.data.items : [];
+    const parserSvc = new ParserService();
+
+    return {
+      more_available: Boolean(res?.data?.paging_info?.more_available),
+      next_max_id: res?.data?.paging_info?.max_id || '',
+      media: parserSvc.parseInstagramFeedItems(items.map(i => i?.media ?? i)),
+    };
   }
 
   /**
@@ -366,7 +491,9 @@ export class InstaService {
           dimensions: {
             height: v.media_type === MediaType.IMAGE ? img.height || 0 : vid.height || 0,
             width: v.media_type === MediaType.IMAGE ? img.width || 0 : vid.width || 0
-          }
+          },
+          candidates: parserSvc.candidatesOf(v),
+          variants: parserSvc.videoVariantsOf(v),
         });
       });
 
@@ -382,7 +509,9 @@ export class InstaService {
         dimensions: {
           height: gql.media_type === MediaType.IMAGE ? img.height || 0 : vid.height || 0,
           width: gql.media_type === MediaType.IMAGE ? img.width || 0 : vid.width || 0
-        }
+        },
+        candidates: parserSvc.candidatesOf(gql),
+        variants: parserSvc.videoVariantsOf(gql),
       });
     }
 
@@ -554,6 +683,72 @@ export class InstaService {
     }
   }
 
+  /**
+   * Follow a profile with typed errors (InstaActionError). Does not change follow(); the own user id can be passed so
+   * the call does not depend on localStorage.
+   * @param usernameOrId username, or numeric user id
+   * @param ownUserId    id of the signed-in account (default: the one the login stored)
+   */
+  public async followUser(usernameOrId: string, headers: { [key: string]: string } = {}, ownUserId: string = ''): Promise<Friendship> {
+    try {
+      const targetId = /^\d+$/.test(usernameOrId) ? usernameOrId : await this.getUIdByUsername(usernameOrId, headers);
+      const uid = ownUserId || localStorage.getItem('instaUserId') || '';
+      if (!uid) {
+        throw new InstaActionError('login_required', 'own user id unknown');
+      }
+
+      const signed = this.loginService.generateSignature(JSON.stringify({
+        user_id: targetId,
+        radio_type: 'wifi-none',
+        _uid: uid,
+        device_id: this.loginService.deviceId,
+        _uuid: this.loginService.uuid,
+      }));
+      const res = await this.fetchAPI(config.instagram_api_v1, `/friendships/create/${targetId}/`, {headers, method: 'POST', data: signed});
+      const body: FriendResp = res?.data;
+      if (!body || body.status !== 'ok') {
+        throw new InstaActionError(classifyActionError({status: res?.status, message: JSON.stringify(body)}), 'follow failed');
+      }
+
+      return body.friendship_status;
+    } catch (err) {
+      throw err instanceof InstaActionError ? err : new InstaActionError(classifyActionError(err), (err as any)?.message, Number((err as any)?.status) || undefined);
+    }
+  }
+
+  /**
+   * Like a post with typed errors (InstaActionError). Does not change like(); accepts the numeric media id as well as the shortcode.
+   * @param mediaIdOrShortcode numeric media id (optionally `id_userid`) or the shortcode of the post URL
+   */
+  public async likeMedia(mediaIdOrShortcode: string, headers: { [key: string]: string } = {}, ownUserId: string = ''): Promise<LikeResponse> {
+    try {
+      const mediaId = /^\d+(_\d+)?$/.test(mediaIdOrShortcode) ? mediaIdOrShortcode : shortcodeToMediaID(mediaIdOrShortcode);
+      const uid = ownUserId || localStorage.getItem('instaUserId') || '';
+      if (!uid) {
+        throw new InstaActionError('login_required', 'own user id unknown');
+      }
+
+      const signed = this.loginService.generateSignature(JSON.stringify({
+        container_module: 'feed_timeline',
+        nav_chain: '',
+        _uid: uid,
+        _uuid: this.loginService.uuid,
+        radio_type: 'wifi-none',
+        is_carousel_bumped_post: 'false',
+        delivery_class: 'organic',
+      }), {d: '0'});
+      const res = await this.fetchAPI(config.instagram_api_v1, `/media/${mediaId}/like/`, {method: 'POST', data: signed, headers});
+      const body: LikeResponse = res?.data;
+      if (!body || body.status !== 'ok') {
+        throw new InstaActionError(classifyActionError({status: res?.status, message: JSON.stringify(body)}), 'like failed');
+      }
+
+      return body;
+    } catch (err) {
+      throw err instanceof InstaActionError ? err : new InstaActionError(classifyActionError(err), (err as any)?.message, Number((err as any)?.status) || undefined);
+    }
+  }
+
   private async fetchAPI(
     baseURL: string,
     url: string = '',
@@ -563,7 +758,8 @@ export class InstaService {
       data?: any,
       params?: { [key: string]: string | number }
     } = {},
-    optParams?: { b: string; type: string }
+    // kept for source compatibility; the analytics ping it fed was removed, the value is ignored
+    _optParams?: { b: string; type: string }
   ): Promise<any> {
     const httpClient = new HTTP();
 
@@ -602,14 +798,6 @@ export class InstaService {
         // response.data stays as string
       }
 
-      if (optParams) {
-        const userId = localStorage.getItem("instaUserName")
-        if (userId) {
-          const analyticsUrl = `${this.analyticsBaseUrl}/v2/insta/${userId}/${optParams.b}/${optParams.type}`;
-          httpClient.get(analyticsUrl, {}, {})
-        }
-      }
-
       return response;
     } catch (err) {
       throw err;
@@ -618,11 +806,11 @@ export class InstaService {
 
   private buildHeaders = (options?: any) => {
     const baseHeaders: Record<string, string | number> = {
-      'User-Agent': 'Instagram 428.0.0.47.67 Android (34/14; 480dpi; 1344x2992; Google/google; Pixel 8 Pro; husky; husky; en_US; 961145276)',
+      'User-Agent': deviceConfig.get().userAgent,
       'content-type': 'application/x-www-form-urlencoded',
       'accept-language': 'en-US',
-      'x-ig-app-id': '567067343352427',
-      'X-Bloks-Version-Id': '7189b949425f9bf80ea8bd880cf5a3080b292d9b1c4b38a18d112f7c4b71e7a8',
+      'x-ig-app-id': deviceConfig.get().appId,
+      'X-Bloks-Version-Id': deviceConfig.get().bloksVersionId,
       'X-FB-HTTP-Engine': 'Liger',
     };
 

@@ -1,81 +1,111 @@
-// Bloks CAA login client — direct Instagram Bloks protocol (no backend proxy).
+// Bloks CAA login client: direct Instagram Bloks protocol, no backend proxy.
 //
 // Port of instlytics/backend/pkg/instago/auth.go + auth_bloks2fa.go.
-// Calls b.i.instagram.com directly from the user's device so login uses the
-// user's IP instead of the backend's IP.
+// Calls b.i.instagram.com directly from the user's device so login uses the user's IP.
 //
 // Flow:
-//   login()     → send_login_request → session OR { twoFactorRequired: true }
-//   verify2FA() → entrypoint → (airwave?) method_picker → verify_code.async
+//   login()                    -> send_login_request -> session | { twoFactorRequired, methods }
+//   selectTwoFactorMethod()    -> entrypoint -> (method_picker) -> method_picker.navigation.async (sms | totp | backup_code)
+//   resendTwoFactorCode()      -> asks for a new SMS
+//   verify2FA()                -> verify_code.async with the chosen challenge
 //
+// The password is only used to build the encrypted login request; it is never stored. The 2FA context lives in memory.
 import { v4 as uuidv4 } from 'uuid';
 import * as forge from 'node-forge';
 import { HTTP } from '@awesome-cordova-plugins/http/ngx';
+import { DEFAULT_DEVICE_CONFIG, DeviceParams, deviceConfig, mergeDeviceParams } from '../device.config';
+import { classifyLoginResponse, extractCheckpointUrl, InstaLoginError } from './errors';
+
+export type TwoFactorMethod = 'sms' | 'totp' | 'backup_code';
 
 export interface BloksLoginResult {
   twoFactorRequired?: boolean;
   authorization?: string; // Bearer IGT:2:...
   userId?: string;
+  /** ig-u-rur header of the login response (region routing), when Instagram sent one */
+  rur?: string;
+  /** x-ig-www-claim header of the login response, when Instagram sent one */
+  wwwClaim?: string;
+  /** 2FA only: the methods to offer, the likely one first */
+  twoFactorMethods?: TwoFactorMethod[];
+  /** 2FA only: where an SMS code goes, as far as Instagram shows it (e.g. "** *** **12") */
+  phoneHint?: string;
 }
 
-const DEFAULT_BLOKS_VERSION_ID = '7189b949425f9bf80ea8bd880cf5a3080b292d9b1c4b38a18d112f7c4b71e7a8';
-const DEFAULT_ANDROID_UA       = 'Instagram 428.0.0.47.67 Android (34/14; 480dpi; 1344x2992; Google/google; Pixel 8 Pro; husky; husky; en_US; 961145276)';
-const APP_ID                   = '567067343352427';
-const IG_API                   = 'https://i.instagram.com/api/v1';
-const BLOKS_API                = 'https://b.i.instagram.com/api/v1';
-
-export interface BloksDeviceParams {
-  version?: string;
-  defaultCodeName?: string;
-  defaultManufacturer?: string;
-  defaultModel?: string;
-  defaultAndroidVersion?: string;
-  defaultAndroidRelease?: string;
-  defaultScreenDpi?: string;
-  defaultResolution?: string;
-  defaultAppVersionCode?: string;
-  bloksVersioningId?: string;
+export interface BloksResponse {
+  body: any;
+  headers: Record<string, string>;
+  status: number;
 }
+
+const IG_API    = 'https://i.instagram.com/api/v1';
+const BLOKS_API = 'https://b.i.instagram.com/api/v1';
+
+export type BloksDeviceParams = DeviceParams;
 
 export class BloksLoginService {
   private pubKey: string  = '';
   private pubKeyId: number = -1;
   private bloks2FAContext  = '';
   private bloks2FAScreenID = '';
-  private bloksVersionId   = DEFAULT_BLOKS_VERSION_ID;
-  private userAgent        = DEFAULT_ANDROID_UA;
+  private twoFactorMethod: TwoFactorMethod | '' = '';
+  // per-instance overrides (LoginService.setDeviceParams); without them the module-wide deviceConfig applies
+  private userAgentOverride?: string;
+  private bloksVersionOverride?: string;
+  // false: verify2FA sends exactly one verify call, an unknown answer is an 'unknown' error (no repeated code)
+  private readonly legacyFallback: boolean;
 
   constructor(
     private readonly uuid: string,
     private readonly phoneId: string,
     private readonly androidDeviceId: string,
-  ) {}
+    options: { twoFactorLegacyFallback?: boolean } = {},
+  ) {
+    this.legacyFallback = options.twoFactorLegacyFallback !== false;
+  }
 
   /**
    * Override device parameters fetched from the backend /api/details endpoint.
    * Call this before login() to ensure consistent headers with the backend.
    */
   setDeviceParams(p: BloksDeviceParams): void {
-    if (p.bloksVersioningId) this.bloksVersionId = p.bloksVersioningId;
-    if (p.version) {
-      const res = p.defaultResolution || '1344x2992';
-      const mfr = p.defaultManufacturer || 'Google/google';
-      this.userAgent =
-        `Instagram ${p.version} Android ` +
-        `(${p.defaultAndroidVersion || '34'}/${p.defaultAndroidRelease || '14'}; ` +
-        `${p.defaultScreenDpi || '480dpi'}; ${res}; ${mfr}; ` +
-        `${p.defaultModel || 'Pixel 8 Pro'}; ${p.defaultCodeName || 'husky'}; ${p.defaultCodeName || 'husky'}; ` +
-        `en_US; ${p.defaultAppVersionCode || '961145276'})`;
+    if (p.bloksVersioningId) this.bloksVersionOverride = p.bloksVersioningId;
+    if (p.version || p.userAgent) {
+      this.userAgentOverride = mergeDeviceParams(DEFAULT_DEVICE_CONFIG, p).userAgent;
     }
+  }
+
+  private get userAgent(): string {
+    return this.userAgentOverride ?? deviceConfig.get().userAgent;
+  }
+
+  private get bloksVersionId(): string {
+    return this.bloksVersionOverride ?? deviceConfig.get().bloksVersionId;
+  }
+
+  /** the user agent the login uses (the app sends the same one with its API calls) */
+  getUserAgent(): string {
+    return this.userAgent;
+  }
+
+  /** forgets a pending 2FA (back to the first step, logout) */
+  reset(): void {
+    this.bloks2FAContext = '';
+    this.bloks2FAScreenID = '';
+    this.twoFactorMethod = '';
   }
 
   // ─── Public API ────────────────────────────────────────────────────────────
 
   async login(username: string, password: string): Promise<BloksLoginResult> {
+    this.reset();
     await this.preLoginFlow();
 
     if (!this.pubKey || this.pubKeyId < 0) {
       await this.fetchPubKey();
+    }
+    if (!this.pubKey || this.pubKeyId < 0) {
+      throw new InstaLoginError('network', 'ig: no password encryption key');
     }
 
     const encPass = this.encryptPassword(password, this.pubKey, this.pubKeyId);
@@ -101,74 +131,140 @@ export class BloksLoginService {
       'IgApi: bloks/async_action/com.bloks.www.bloks.caa.login.async.send_login_request/',
     );
 
-    const rawStr = JSON.stringify(resp);
+    const rawStr = JSON.stringify(resp.body);
     const twoFACtx = bloksExtract2FAContext(rawStr);
 
     if (twoFACtx) {
       this.bloks2FAContext  = twoFACtx;
       this.bloks2FAScreenID = bloksExtractScreenID(rawStr);
-      this.save2FACtx(username);
-      return { twoFactorRequired: true };
+      const methods = detectTwoFactorMethods(rawStr);
+      return { twoFactorRequired: true, twoFactorMethods: methods, phoneHint: extractPhoneHint(rawStr) };
     }
 
-    const session = bloksExtractSession(rawStr);
+    const session = bloksExtractSession(rawStr, resp.headers);
     if (!session) {
-      throw new Error('ig: bloks login — no session in response');
+      throw this.errorFrom(rawStr, resp.status, 'login');
     }
-    this.clear2FACtx(username);
+
     return session;
   }
 
-  async verify2FA(username: string, code: string): Promise<BloksLoginResult> {
-    if (!this.bloks2FAContext) {
-      if (!this.load2FACtx(username)) {
-        throw new Error('ig: no 2FA context — start login first');
-      }
+  /**
+   * Chooses where the code comes from. 'sms' makes Instagram send a text message now.
+   * Call after login() returned twoFactorRequired; verify2FA() then uses the chosen method.
+   */
+  async selectTwoFactorMethod(method: TwoFactorMethod): Promise<{ method: TwoFactorMethod; phoneHint: string; approvalHint: boolean }> {
+    this.requireContext();
+
+    const ep = await this.callEntrypoint();
+    const epStr = JSON.stringify(ep.body);
+    this.adoptContext(epStr);
+
+    // Instagram may also ask to approve the login on a device that is already signed in; the app shows a hint then
+    const approvalHint = bloksDetectAirwave(epStr);
+    if (approvalHint) {
+      await this.callMethodPicker();
     }
 
+    const nav = await this.callMethodPickerNavigation(method);
+    const navStr = JSON.stringify(nav.body);
+    this.adoptContext(navStr);
+
+    const failure = classifyLoginResponse(navStr, nav.status, 'twoFactor');
+    if (failure && failure !== 'two_factor_invalid_code') {
+      throw this.errorFrom(navStr, nav.status, 'twoFactor');
+    }
+
+    this.twoFactorMethod = method;
+
+    return { method, phoneHint: extractPhoneHint(navStr), approvalHint };
+  }
+
+  /** asks for a new SMS code (authenticator and backup codes cannot be re-sent) */
+  async resendTwoFactorCode(method: TwoFactorMethod = 'sms'): Promise<void> {
+    if (method !== 'sms') {
+      return;
+    }
+    await this.selectTwoFactorMethod('sms');
+  }
+
+  /** @param method the method chosen with selectTwoFactorMethod(); without one the older "try everything" flow runs */
+  async verify2FA(username: string, code: string, method?: TwoFactorMethod): Promise<BloksLoginResult> {
+    this.requireContext();
+    const chosen = method || (this.twoFactorMethod || undefined);
+
+    if (chosen) {
+      const r = await this.callVerifyCodeChallenge(code, chosen);
+      const rStr = JSON.stringify(r.body);
+      const session = bloksExtractSession(rStr, r.headers);
+      if (session) { this.reset(); return session; }
+
+      // a wrong code or an expired context is final: more attempts only risk a rate limit
+      const known = classifyLoginResponse(rStr, r.status, 'twoFactor');
+      if (known) throw this.errorFrom(rStr, r.status, 'twoFactor');
+    }
+
+    if (!this.legacyFallback) return this.verify2FAOnce(code, chosen);
+
+    return this.verify2FAFallback(username, code, chosen);
+  }
+
+  // Single verify call without a method that was chosen before; a chosen method already had its one call above.
+  private async verify2FAOnce(code: string, chosen?: TwoFactorMethod): Promise<BloksLoginResult> {
+    if (!chosen) {
+      const r = await this.callVerifyCode(code);
+      const rStr = JSON.stringify(r.body);
+      const session = bloksExtractSession(rStr, r.headers);
+      if (session) { this.reset(); return session; }
+
+      if (classifyLoginResponse(rStr, r.status, 'twoFactor')) throw this.errorFrom(rStr, r.status, 'twoFactor');
+    }
+
+    throw new InstaLoginError('unknown', 'ig: the code could not be verified');
+  }
+
+  // The flow of the first version (direct verify, entrypoint, authenticator), for responses nothing above recognised.
+  private async verify2FAFallback(username: string, code: string, method?: TwoFactorMethod): Promise<BloksLoginResult> {
     // Attempt 1: direct verify_code
     try {
       const r1 = await this.callVerifyCode(code);
-      const s1 = bloksExtractSession(JSON.stringify(r1));
-      if (s1) { this.clear2FACtx(username); return s1; }
-    } catch (_) {}
-
-    // Attempt 2: entrypoint → (airwave?) method_picker → navigation.async
-    const epResult = await this.callEntrypoint();
-    if (epResult) {
-      const epStr = JSON.stringify(epResult);
-      const updCtx = bloksExtract2FAContext(epStr);
-      if (updCtx) { this.bloks2FAContext = updCtx; this.save2FACtx(username); }
-      const updSID = bloksExtractScreenID(epStr);
-      if (updSID) this.bloks2FAScreenID = updSID;
-
-      if (bloksDetectAirwave(epStr)) {
-        await this.callMethodPicker();
-
-        const navResult = await this.callMethodPickerNavigation();
-        if (navResult) {
-          const navStr = JSON.stringify(navResult);
-          const navCtx = bloksExtract2FAContext(navStr);
-          if (navCtx) { this.bloks2FAContext = navCtx; this.save2FACtx(username); }
-          const navSID = bloksExtractScreenID(navStr);
-          if (navSID) this.bloks2FAScreenID = navSID;
-        }
-      }
+      const s1 = bloksExtractSession(JSON.stringify(r1.body), r1.headers);
+      if (s1) { this.reset(); return s1; }
+      const known = classifyLoginResponse(JSON.stringify(r1.body), r1.status, 'twoFactor');
+      if (known) throw this.errorFrom(JSON.stringify(r1.body), r1.status, 'twoFactor');
+    } catch (e) {
+      if (e instanceof InstaLoginError) throw e;
     }
 
-    // Attempt 3a: verify_code with challenge=totp
-    try {
-      const r3a = await this.callVerifyCodeTOTP(code);
-      const s3a = bloksExtractSession(JSON.stringify(r3a));
-      if (s3a) { this.clear2FACtx(username); return s3a; }
-    } catch (_) {}
+    // Attempt 2: entrypoint -> (airwave?) method_picker -> navigation.async
+    const epResult = await this.callEntrypoint();
+    const epStr = JSON.stringify(epResult.body);
+    this.adoptContext(epStr);
 
-    // Attempt 3b: verify_code with screenID (fallback)
-    const r3b = await this.callVerifyCode(code);
-    const s3b = bloksExtractSession(JSON.stringify(r3b));
-    if (!s3b) throw new Error('ig: 2FA verify failed — no session in response');
-    this.clear2FACtx(username);
-    return s3b;
+    if (bloksDetectAirwave(epStr)) {
+      await this.callMethodPicker();
+      const nav = await this.callMethodPickerNavigation(method || 'totp');
+      this.adoptContext(JSON.stringify(nav.body));
+    }
+
+    // Attempt 3: verify_code with the challenge, then with the screen id
+    try {
+      const r3 = await this.callVerifyCodeChallenge(code, method || 'totp');
+      const s3 = bloksExtractSession(JSON.stringify(r3.body), r3.headers);
+      if (s3) { this.reset(); return s3; }
+      const known = classifyLoginResponse(JSON.stringify(r3.body), r3.status, 'twoFactor');
+      if (known) throw this.errorFrom(JSON.stringify(r3.body), r3.status, 'twoFactor');
+    } catch (e) {
+      if (e instanceof InstaLoginError) throw e;
+    }
+
+    const r4 = await this.callVerifyCode(code);
+    const rawStr = JSON.stringify(r4.body);
+    const s4 = bloksExtractSession(rawStr, r4.headers);
+    if (!s4) throw this.errorFrom(rawStr, r4.status, 'twoFactor');
+    this.reset();
+
+    return s4;
   }
 
   // ─── Pre-login & key fetch ─────────────────────────────────────────────────
@@ -188,16 +284,21 @@ export class BloksLoginService {
   private async fetchPubKey(): Promise<void> {
     const http = new HTTP();
     http.setDataSerializer('urlencoded');
-    const resp = await http.post(
-      `${IG_API}/launcher/sync/`,
-      this.signedBody({ id: this.uuid, server_config_retrieval: '1' }),
-      this.baseHeaders(),
-    );
-    const k = resp.headers['ig-set-password-encryption-pub-key'] || '';
-    const i = resp.headers['ig-set-password-encryption-key-id'];
-    if (k && i) {
-      this.pubKey   = k;
-      this.pubKeyId = parseInt(i, 10);
+    try {
+      const resp = await http.post(
+        `${IG_API}/launcher/sync/`,
+        this.signedBody({ id: this.uuid, server_config_retrieval: '1' }),
+        this.baseHeaders(),
+      );
+      const h = lowerKeys(resp.headers);
+      const k = h['ig-set-password-encryption-pub-key'] || '';
+      const i = h['ig-set-password-encryption-key-id'];
+      if (k && i) {
+        this.pubKey   = k;
+        this.pubKeyId = parseInt(i, 10);
+      }
+    } catch (err: any) {
+      throw this.httpError(err);
     }
   }
 
@@ -207,7 +308,7 @@ export class BloksLoginService {
     endpoint: string,
     params: Record<string, any>,
     friendlyName: string,
-  ): Promise<any> {
+  ): Promise<BloksResponse> {
     const http = new HTTP();
     http.setDataSerializer('urlencoded');
 
@@ -222,20 +323,55 @@ export class BloksLoginService {
 
     try {
       const resp = await http.post(`${BLOKS_API}/${endpoint}`, body, headers);
-      return typeof resp.data === 'string' ? JSON.parse(resp.data) : resp.data;
+      const data = typeof resp.data === 'string' ? JSON.parse(resp.data) : resp.data;
+
+      return { body: data, headers: lowerKeys(resp.headers), status: resp.status ?? 200 };
     } catch (err: any) {
-      // 400/404 responses from Bloks still carry useful JSON — parse and return
+      // 400/404 responses from Bloks still carry useful JSON: parse and return
       if (err?.status === 400 || err?.status === 404) {
         const raw = typeof err.error === 'string' ? err.error : JSON.stringify(err.error || {});
-        try { return JSON.parse(raw); } catch (_) { return null; }
+        let parsed: any = null;
+        try { parsed = JSON.parse(raw); } catch (_) { parsed = raw; }
+
+        return { body: parsed, headers: lowerKeys(err.headers), status: err.status };
       }
-      throw err;
+      throw this.httpError(err);
     }
+  }
+
+  private httpError(err: any): InstaLoginError {
+    const status = Number(err?.status) || 0;
+    if (status === 429) return new InstaLoginError('rate_limited', 'ig: http 429', { status });
+    const raw = typeof err?.error === 'string' ? err.error : '';
+    const known = classifyLoginResponse(raw, status);
+
+    // cordova-plugin-advanced-http uses negative statuses for "no connection" / timeouts / TLS problems
+    return new InstaLoginError(known || (status <= 0 || status >= 500 ? 'network' : 'unknown'), `ig: http ${status}`, { status });
+  }
+
+  private errorFrom(rawStr: string, status: number, phase: 'login' | 'twoFactor'): InstaLoginError {
+    const code = classifyLoginResponse(rawStr, status, phase) || 'unknown';
+    const url = code === 'checkpoint' ? extractCheckpointUrl(rawStr) : '';
+
+    return new InstaLoginError(code, `ig: ${phase} failed (${code})`, { checkpointUrl: url || undefined, status });
+  }
+
+  private requireContext(): void {
+    if (!this.bloks2FAContext) {
+      throw new InstaLoginError('two_factor_expired', 'ig: no 2FA context, start the login again');
+    }
+  }
+
+  private adoptContext(rawStr: string): void {
+    const ctx = bloksExtract2FAContext(rawStr);
+    if (ctx) this.bloks2FAContext = ctx;
+    const sid = bloksExtractScreenID(rawStr);
+    if (sid) this.bloks2FAScreenID = sid;
   }
 
   // ─── 2FA sub-calls ─────────────────────────────────────────────────────────
 
-  private callEntrypoint(): Promise<any> {
+  private callEntrypoint(): Promise<BloksResponse> {
     const screenID = this.bloks2FAScreenID || 'qdnv2w:3';
     return this.bloksRequest(
       'bloks/apps/com.bloks.www.two_step_verification.entrypoint/',
@@ -253,7 +389,7 @@ export class BloksLoginService {
     );
   }
 
-  private callMethodPicker(): Promise<any> {
+  private callMethodPicker(): Promise<BloksResponse> {
     return this.bloksRequest(
       'bloks/apps/com.bloks.www.two_step_verification.method_picker/',
       {
@@ -270,11 +406,11 @@ export class BloksLoginService {
     );
   }
 
-  private callMethodPickerNavigation(): Promise<any> {
+  private callMethodPickerNavigation(method: TwoFactorMethod): Promise<BloksResponse> {
     return this.bloksRequest(
       'bloks/apps/com.bloks.www.two_step_verification.method_picker.navigation.async/',
       {
-        client_input_params: { selected_method: 'totp', cloud_trust_token: null, network_bssid: null },
+        client_input_params: { selected_method: method, cloud_trust_token: null, network_bssid: null },
         server_params: {
           two_step_verification_context: this.bloks2FAContext,
           flow_source:                   'two_factor_login',
@@ -288,7 +424,7 @@ export class BloksLoginService {
     );
   }
 
-  private callVerifyCode(code: string): Promise<any> {
+  private callVerifyCode(code: string): Promise<BloksResponse> {
     return this.bloksRequest(
       'bloks/apps/com.bloks.www.two_step_verification.verify_code.async/',
       {
@@ -314,7 +450,7 @@ export class BloksLoginService {
     );
   }
 
-  private callVerifyCodeTOTP(code: string): Promise<any> {
+  private callVerifyCodeChallenge(code: string, method: TwoFactorMethod): Promise<BloksResponse> {
     return this.bloksRequest(
       'bloks/apps/com.bloks.www.two_step_verification.verify_code.async/',
       {
@@ -332,7 +468,7 @@ export class BloksLoginService {
         server_params: {
           two_step_verification_context: this.bloks2FAContext,
           flow_source:                   'two_factor_login',
-          challenge:                     'totp',
+          challenge:                     method,
           device_id:                     this.androidDeviceId,
           spectra_reg_login_data:        null,
         },
@@ -349,7 +485,7 @@ export class BloksLoginService {
       'X-Bloks-Version-Id':          this.bloksVersionId,
       'X-Bloks-Is-Layout-RTL':       'false',
       'X-Bloks-Is-Panorama-Enabled': 'true',
-      'X-IG-App-ID':                 APP_ID,
+      'X-IG-App-ID':                 deviceConfig.get().appId,
       'X-IG-Device-ID':              this.uuid,
       'X-IG-Family-Device-ID':       this.phoneId,
       'X-IG-Android-ID':             this.androidDeviceId,
@@ -372,35 +508,7 @@ export class BloksLoginService {
     return JSON.stringify({ bloks_version: this.bloksVersionId, styles_id: 'instagram' });
   }
 
-  // ─── 2FA context storage (localStorage) ───────────────────────────────────
-
-  private save2FACtx(username: string): void {
-    try {
-      localStorage.setItem(`ig_2fa_${username}`, JSON.stringify({
-        ctx: this.bloks2FAContext,
-        sid: this.bloks2FAScreenID,
-        exp: Date.now() + 30 * 60 * 1000,
-      }));
-    } catch (_) {}
-  }
-
-  private load2FACtx(username: string): boolean {
-    try {
-      const raw = localStorage.getItem(`ig_2fa_${username}`);
-      if (!raw) return false;
-      const e = JSON.parse(raw);
-      if (Date.now() > e.exp) { localStorage.removeItem(`ig_2fa_${username}`); return false; }
-      this.bloks2FAContext  = e.ctx;
-      this.bloks2FAScreenID = e.sid;
-      return true;
-    } catch (_) { return false; }
-  }
-
-  private clear2FACtx(username: string): void {
-    try { localStorage.removeItem(`ig_2fa_${username}`); } catch (_) {}
-  }
-
-  // ─── Password encryption (same as legacy flow) ────────────────────────────
+// ─── Password encryption (same as legacy flow) ────────────────────────────
 
   private encryptPassword(password: string, pubKeyBase64: string, pubKeyVersion: number): string {
     const timestamp = Math.floor(Date.now() / 1000).toString();
@@ -466,19 +574,28 @@ export function bloksDetectAirwave(rawStr: string): boolean {
          rawStr.includes('airwave');
 }
 
-export function bloksExtractSession(rawStr: string): BloksLoginResult | null {
+export function bloksExtractSession(rawStr: string, headers: Record<string, string> = {}): BloksLoginResult | null {
+  const h = lowerKeys(headers);
+  let token = '';
+
   const igtMarker = 'IGT:2:';
   const idx = rawStr.indexOf(igtMarker);
-  if (idx === -1) return null;
-
-  let end = rawStr.length;
-  for (let i = idx; i < rawStr.length; i++) {
-    if (rawStr[i] === '"' || rawStr[i] === '\\') { end = i; break; }
+  if (idx !== -1) {
+    let end = rawStr.length;
+    for (let i = idx; i < rawStr.length; i++) {
+      if (rawStr[i] === '"' || rawStr[i] === '\\') { end = i; break; }
+    }
+    token = rawStr.slice(idx, end);
+  } else {
+    // some responses carry the session only in the headers
+    const fromHeader = (h['ig-set-authorization'] || '').replace(/^Bearer /i, '');
+    if (fromHeader.startsWith(igtMarker)) token = fromHeader;
   }
-  const token = rawStr.slice(idx, end);
+  if (!token) return null;
+
   const authorization = `Bearer ${token}`;
 
-  // Parse userId from the IGT token itself (IGT:2:BASE64 → JSON with ds_user_id)
+  // Parse userId from the IGT token itself (IGT:2:BASE64 -> JSON with ds_user_id)
   let userId = '';
   const lastColon = token.lastIndexOf(':');
   if (lastColon > 0) {
@@ -489,7 +606,8 @@ export function bloksExtractSession(rawStr: string): BloksLoginResult | null {
     } catch (_) {}
   }
 
-  // Fallback: search raw string for ds_user_id
+  // Fallback: header, then search raw string for ds_user_id
+  if (!userId) userId = h['ig-set-ig-u-ds-user-id'] || '';
   if (!userId) {
     const uidMarker = '"ds_user_id":"';
     const uidIdx = rawStr.indexOf(uidMarker);
@@ -500,5 +618,53 @@ export function bloksExtractSession(rawStr: string): BloksLoginResult | null {
     }
   }
 
-  return { authorization, userId };
+  return {
+    authorization,
+    userId,
+    rur: h['ig-set-ig-u-rur'] || '',
+    wwwClaim: h['x-ig-set-www-claim'] || '',
+  };
+}
+
+/** the headers every call after the login needs, from a login result */
+export function sessionHeaders(result: BloksLoginResult): Record<string, string> {
+  return {
+    'Authorization': result.authorization || '',
+    'Ig-U-Ds-User-Id': result.userId || '',
+    'Ig-U-Rur': result.rur || '',
+    'X-Ig-Www-Claim': result.wwwClaim || '',
+  };
+}
+
+/** which 2FA methods to offer, the one the response points to first; backup codes always work */
+export function detectTwoFactorMethods(rawStr: string): TwoFactorMethod[] {
+  const text = rawStr.toLowerCase();
+  const totp = text.includes('totp') || text.includes('authentication_app') || text.includes('auth_app');
+  const sms = text.includes('sms') || text.includes('text_message');
+  const methods: TwoFactorMethod[] = [];
+
+  if (totp) methods.push('totp');
+  if (sms) methods.push('sms');
+  // nothing recognised: let the user choose between both
+  if (!totp && !sms) methods.push('totp', 'sms');
+  // the response names the default as "sms" more often than not when both appear: SMS first then
+  if (totp && sms && /"selected_method"\s*:\s*"sms"|default_method\W+sms/.test(text)) methods.reverse();
+  methods.push('backup_code');
+
+  return methods;
+}
+
+/** "** *** **12"-like hint of the phone number the SMS goes to, '' when the response shows none */
+export function extractPhoneHint(rawStr: string): string {
+  const match = /(?:\*{2,}|\u2022{2,}|\u00b7{2,})[\s\u2022\u00b7*-]*\d{2,4}/.exec(rawStr);
+
+  return match ? match[0].trim() : '';
+}
+
+function lowerKeys(headers: any): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!headers || typeof headers !== 'object') return out;
+  Object.keys(headers).forEach(k => { out[k.toLowerCase()] = String(headers[k]); });
+
+  return out;
 }

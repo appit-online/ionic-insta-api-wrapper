@@ -35,6 +35,10 @@ export interface ItemStories {
 	video_duration: number;
 	/** stories caption */
 	caption: string;
+	/** all picture sizes, widest first (pick the one that fits the screen, the first is the full 1080x1920) */
+	candidates?: Array<{ url: string; width: number; height: number }>;
+	/** all video qualities, widest first (videos only) */
+	variants?: Array<{ url: string; width: number; height: number; type?: number | string; bandwidth?: number | null }>;
 }
 
 export interface StoriesGraphQL {

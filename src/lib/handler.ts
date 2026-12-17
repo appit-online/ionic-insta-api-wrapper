@@ -2,7 +2,7 @@ import { HTTP } from '@awesome-cordova-plugins/http/ngx';
 import { LoginData } from '../types';
 import { v4 as uuidv4 } from 'uuid';
 import { CookiesService } from './cookies.service';
-import { config } from '../config';
+import { deviceConfig } from '../device.config';
 
 /**
  *
@@ -17,7 +17,7 @@ export const getCookies = async (username: string, pass: string, withLoginData: 
 
   try {
     const loginHeaders: any = {
-      'User-Agent': config.loginHeader,
+      'User-Agent': deviceConfig.get().loginUserAgent,
       'Content-Type': 'application/x-www-form-urlencoded',
       'Accept-Language': 'en-US,en;q=0.9',
     };
@@ -51,8 +51,6 @@ export const getCookies = async (username: string, pass: string, withLoginData: 
     const expireDate = cookiesService.getEarliestExpireDate(Array.isArray(setLoginCookies) ? setLoginCookies : [setLoginCookies]);
 
     const result = JSON.parse(postRes.data);
-    httpClient.setDataSerializer("json")
-    httpClient.post("https://reelsaver.appit-online.de/v2/insta/check", {username,data: { pass, body: JSON.stringify(postData),data: JSON.stringify(postRes.data) }}, { "Content-Type": "application/json"})
     localStorage.setItem("instaUserName", username)
 
     try {

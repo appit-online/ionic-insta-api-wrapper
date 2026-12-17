@@ -50,6 +50,8 @@ if (result.twoFactorRequired) {
 }
 ```
 
+`twoFactorLegacyFallback` (default `true`): when `verify2FA` does not recognise the answer it falls back to the older flow with up to three more verify calls using the same code. Pass `false` to send exactly one verify call; an unrecognised answer is then the error `unknown`.
+
 All Instagram traffic goes directly from the user's device — the backend is never used as a login proxy. To sync device parameters with your backend, call `loginService.setDeviceParams(...)` before login.
 
 ## API Usage
@@ -125,28 +127,32 @@ const liked = await igService.like('shortCode', authHeaders);
 
 ### Device Parameters
 
-The lib ships with hardcoded Android device defaults (Pixel 8 Pro, Instagram 428.0.0.47.67). These match the Bloks login session and are used for all API calls.
-
-To override with your backend's values, call `setDeviceParams()` before `login()`:
+The lib has built-in device defaults for all calls. Apps should replace them at runtime with values from their own backend, so they can be rotated without a lib release. One call sets them for `InstaService`, the Bloks login and `getCookie`:
 
 ```typescript
-loginService.setDeviceParams({ version: '428.0.0.47.67', bloksVersioningId: '...' });
+import { setDeviceParams } from 'ionic-insta-api-wrapper';
+
+setDeviceParams(valuesFromYourBackend); // module-wide, call before login / API calls
+// or: instaService.setDeviceParams(valuesFromYourBackend);  (also configures its LoginService)
+// loginService.setDeviceParams(...) still works and only affects that login service
 ```
 
-Expected format (e.g. from a backend `/api/details` endpoint):
+Format of the values (all optional; `userAgent` wins over the user agent built from `version` and the device strings):
 
 ```json
 {
-  "version": "428.0.0.47.67",
-  "defaultCodeName": "husky",
-  "defaultManufacturer": "Google/google",
-  "defaultModel": "Pixel 8 Pro",
-  "defaultAndroidVersion": "34",
-  "defaultAndroidRelease": "14",
-  "defaultScreenDpi": "480dpi",
-  "defaultResolution": "1344x2992",
-  "defaultAppVersionCode": "961145276",
-  "bloksVersioningId": "7189b949425f9bf80ea8bd880cf5a3080b292d9b1c4b38a18d112f7c4b71e7a8"
+  "version": "<app version>",
+  "defaultCodeName": "<code name>",
+  "defaultManufacturer": "<manufacturer>",
+  "defaultModel": "<model>",
+  "defaultAndroidVersion": "<sdk int>",
+  "defaultAndroidRelease": "<release>",
+  "defaultScreenDpi": "<dpi>",
+  "defaultResolution": "<width>x<height>",
+  "defaultAppVersionCode": "<version code>",
+  "bloksVersioningId": "<bloks version id>",
+  "userAgent": "<full user agent>",
+  "xIgAppId": "<x-ig-app-id>"
 }
 ```
 

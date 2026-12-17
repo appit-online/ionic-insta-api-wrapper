@@ -48,6 +48,10 @@ export interface MediaUrls {
 	/** url of downloadable media */
 	url: string;
 	dimensions: Dimensions;
+	/** all picture sizes, widest first */
+	candidates?: Array<{ url: string; width: number; height: number }>;
+	/** all video qualities, widest first */
+	variants?: Array<{ url: string; width: number; height: number; type?: number | string; bandwidth?: number | null }>;
 }
 
 export interface IRawBody {

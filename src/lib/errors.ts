@@ -1,0 +1,120 @@
+// Typed login errors, so the app can show a clear text per case instead of a raw Instagram response.
+//
+// Instagram answers with Bloks screens, not with stable error codes; the markers below are what the responses
+// contained when this was written. They are matched on the lower-cased raw response and only after the response had
+// no session and no 2FA context. Unknown responses stay 'unknown' (the app shows a generic text), never a wrong cause.
+
+export type InstaLoginErrorCode =
+  | 'bad_password'
+  | 'invalid_username'
+  | 'checkpoint'
+  | 'locked'
+  | 'rate_limited'
+  | 'two_factor_invalid_code'
+  | 'two_factor_expired'
+  | 'network'
+  | 'unknown';
+
+export class InstaLoginError extends Error {
+  readonly code: InstaLoginErrorCode;
+  /** where Instagram wants the user to confirm the login (checkpoint), when the response had one */
+  readonly checkpointUrl?: string;
+  readonly status?: number;
+
+  constructor(code: InstaLoginErrorCode, message?: string, extra: { checkpointUrl?: string; status?: number } = {}) {
+    super(message || `ig: ${code}`);
+    this.name = 'InstaLoginError';
+    this.code = code;
+    this.checkpointUrl = extra.checkpointUrl;
+    this.status = extra.status;
+    // ES2018 target: keep instanceof working for subclasses of Error
+    Object.setPrototypeOf(this, InstaLoginError.prototype);
+  }
+}
+
+const RATE = ['rate_limit', 'rate limit', 'try again later', 'wait a few minutes', 'too many', 'throttl'];
+const LOCKED = ['account_disabled', 'disabled_account', 'has been disabled', 'has been suspended', 'account_suspended', 'account_locked', 'user_banned'];
+const CHECKPOINT = ['checkpoint_required', 'challenge_required', 'checkpoint_url', 'suspicious_login', 'unusual_login', 'confirm_it_was_you', 'was this you', 'ig_challenge'];
+const BAD_PASSWORD = ['incorrect_password', 'password_incorrect', 'bad_password', 'invalid_password', 'wrong_password', 'password you entered is incorrect', 'password was incorrect'];
+const BAD_USER = ['invalid_user', 'user_not_found', 'invalid_username', "can't find an account", 'cannot_find_account'];
+const BAD_CODE = ['code_incorrect', 'incorrect_code', 'invalid_code', 'wrong_code', 'invalid_verification_code', 'code you entered', 'code_invalid'];
+const EXPIRED = ['code_expired', 'context_expired', 'session_expired', 'two_step_verification_expired'];
+
+const has = (text: string, markers: string[]) => markers.some(m => text.includes(m));
+
+/**
+ * What went wrong, from the raw (JSON) response and the HTTP status. Returns null when nothing is recognised.
+ * `phase: 'twoFactor'` also looks for a wrong or expired code.
+ */
+export function classifyLoginResponse(raw: string, status = 0, phase: 'login' | 'twoFactor' = 'login'): InstaLoginErrorCode | null {
+  const text = String(raw || '').toLowerCase();
+
+  if (status === 429 || has(text, RATE)) return 'rate_limited';
+  if (has(text, LOCKED)) return 'locked';
+  if (has(text, CHECKPOINT)) return 'checkpoint';
+  if (phase === 'twoFactor') {
+    if (has(text, EXPIRED)) return 'two_factor_expired';
+    if (has(text, BAD_CODE)) return 'two_factor_invalid_code';
+  }
+  if (has(text, BAD_PASSWORD)) return 'bad_password';
+  if (has(text, BAD_USER)) return 'invalid_username';
+
+  return null;
+}
+
+/** the checkpoint / challenge url inside a response, if any (only instagram.com or facebook.com, https) */
+export function extractCheckpointUrl(raw: string): string {
+  const text = String(raw || '').replace(/\\\//g, '/');
+  const match = /https:\/\/[a-z0-9.-]*(?:instagram|facebook)\.com\/[^"\\\s]*(?:challenge|checkpoint)[^"\\\s]*/i.exec(text);
+
+  return match ? match[0] : '';
+}
+
+export type InstaActionErrorCode =
+  | 'rate_limited'
+  | 'challenge'
+  | 'feedback_required'
+  | 'login_required'
+  | 'not_found'
+  | 'network'
+  | 'unknown';
+
+/** Typed error of followUser()/likeMedia(): the app decides from `code` whether to stop (limit, challenge, session gone). */
+export class InstaActionError extends Error {
+  readonly code: InstaActionErrorCode;
+  readonly status?: number;
+
+  constructor(code: InstaActionErrorCode, message?: string, status?: number) {
+    super(message || `ig: ${code}`);
+    this.name = 'InstaActionError';
+    this.code = code;
+    this.status = status;
+    Object.setPrototypeOf(this, InstaActionError.prototype);
+  }
+}
+
+const ACTION_RATE = ['rate_limit', 'rate limit', 'try again later', 'wait a few minutes', 'too many', 'throttl'];
+const ACTION_LOGIN = ['login_required', 'not logged in', 'user_has_logged_out', 'session expired'];
+const ACTION_NOT_FOUND = ['media_not_found', 'media not found', 'user not found', 'user_not_found', 'no user found', "couldn't find"];
+
+/** What a failed follow/like means, from the raw error (advanced-http `{status, error}` or an Error with the response text). */
+export function classifyActionError(error: unknown): InstaActionErrorCode {
+  const e = error as any;
+  const status = Number(e?.status) || 0;
+  let text = '';
+  try {
+    text = typeof e === 'string' ? e : [e?.message, typeof e?.error === 'string' ? e.error : JSON.stringify(e?.error ?? '')].join(' ');
+  } catch {
+    text = '';
+  }
+  text = text.toLowerCase();
+
+  if (text.includes('feedback_required')) return 'feedback_required';
+  if (text.includes('checkpoint_required') || text.includes('challenge_required')) return 'challenge';
+  if (status === 429 || ACTION_RATE.some(m => text.includes(m))) return 'rate_limited';
+  if (status === 401 || ACTION_LOGIN.some(m => text.includes(m))) return 'login_required';
+  if (status === 404 || ACTION_NOT_FOUND.some(m => text.includes(m))) return 'not_found';
+  if (status < 0 || status >= 500) return 'network';
+
+  return 'unknown';
+}

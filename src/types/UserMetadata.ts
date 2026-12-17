@@ -102,6 +102,55 @@ export interface FeedItem {
 		height: number;
 		width: number;
 	};
+	/** all picture sizes, widest first */
+	candidates?: MediaVariant[];
+	/** all video qualities, widest first */
+	variants?: MediaVariant[];
+	/** the children of a carousel post */
+	carousel?: SimpleMedia[];
+	product_type?: string;
+}
+
+/** one size (picture) or quality (video) of a media */
+export interface MediaVariant {
+	url: string;
+	width: number;
+	height: number;
+	type?: number | string;
+	bandwidth?: number | null;
+}
+
+/** a picture or video with all its sizes (carousel child, reel, post) */
+export interface SimpleMedia {
+	id: string;
+	type: 'image' | 'video';
+	thumbnail: string;
+	url: string;
+	dimensions: { height: number; width: number };
+	candidates: MediaVariant[];
+	variants: MediaVariant[];
+}
+
+export interface HighlightSummary {
+	/** keeps the "highlight:" prefix that reels_media needs */
+	id: string;
+	title: string;
+	coverUrl: string;
+	mediaCount: number;
+}
+
+/** the logged-in user's own profile */
+export interface MyProfile {
+	id: string;
+	username: string;
+	fullName: string;
+	biography: string;
+	profilePicUrl: string;
+	followerCount: number;
+	followingCount: number;
+	mediaCount: number;
+	isPrivate: boolean;
+	isVerified: boolean;
 }
 
 

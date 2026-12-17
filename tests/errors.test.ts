@@ -1,0 +1,60 @@
+import { classifyLoginResponse, extractCheckpointUrl, InstaLoginError } from '../src/lib/errors';
+
+describe('classifyLoginResponse', () => {
+  it('knows a wrong password', () => {
+    expect(classifyLoginResponse('{"error":"incorrect_password"}')).toBe('bad_password');
+    expect(classifyLoginResponse('The password you entered is incorrect.')).toBe('bad_password');
+  });
+
+  it('knows a checkpoint and prefers it over a wrong password text', () => {
+    expect(classifyLoginResponse('{"message":"checkpoint_required","checkpoint_url":"/challenge/1/"}')).toBe('checkpoint');
+    expect(classifyLoginResponse('challenge_required incorrect_password')).toBe('checkpoint');
+  });
+
+  it('knows a locked account', () => {
+    expect(classifyLoginResponse('Your account has been disabled')).toBe('locked');
+    expect(classifyLoginResponse('{"error_type":"account_disabled"}')).toBe('locked');
+  });
+
+  it('knows rate limiting from the text and from the status', () => {
+    expect(classifyLoginResponse('Please wait a few minutes before you try again')).toBe('rate_limited');
+    expect(classifyLoginResponse('', 429)).toBe('rate_limited');
+  });
+
+  it('knows an unknown user', () => {
+    expect(classifyLoginResponse('{"error":"invalid_user"}')).toBe('invalid_username');
+  });
+
+  it('knows wrong and expired 2FA codes only in the 2FA phase', () => {
+    expect(classifyLoginResponse('{"error":"code_incorrect"}', 0, 'twoFactor')).toBe('two_factor_invalid_code');
+    expect(classifyLoginResponse('{"error":"code_expired"}', 0, 'twoFactor')).toBe('two_factor_expired');
+    expect(classifyLoginResponse('{"error":"code_incorrect"}', 0, 'login')).toBeNull();
+  });
+
+  it('returns null for anything else, never a wrong cause', () => {
+    expect(classifyLoginResponse('')).toBeNull();
+    expect(classifyLoginResponse('{"status":"ok","layout":{}}')).toBeNull();
+  });
+});
+
+describe('extractCheckpointUrl', () => {
+  it('finds an instagram challenge url, also json-escaped', () => {
+    expect(extractCheckpointUrl('{"url":"https:\\/\\/i.instagram.com\\/challenge\\/123\\/abc\\/"}')).toBe('https://i.instagram.com/challenge/123/abc/');
+  });
+
+  it('ignores foreign hosts and plain http', () => {
+    expect(extractCheckpointUrl('https://evil.example/challenge/1')).toBe('');
+    expect(extractCheckpointUrl('http://www.instagram.com/challenge/1')).toBe('');
+  });
+});
+
+describe('InstaLoginError', () => {
+  it('keeps its code and works with instanceof', () => {
+    const e = new InstaLoginError('checkpoint', 'x', { checkpointUrl: 'https://i.instagram.com/challenge/1' });
+
+    expect(e instanceof InstaLoginError).toBe(true);
+    expect(e instanceof Error).toBe(true);
+    expect(e.code).toBe('checkpoint');
+    expect(e.checkpointUrl).toContain('/challenge/');
+  });
+});

@@ -1,0 +1,68 @@
+jest.mock('@awesome-cordova-plugins/http/ngx', () => ({ HTTP: class {} }));
+
+import {
+  bloksExtract2FAContext,
+  bloksExtractSession,
+  detectTwoFactorMethods,
+  extractPhoneHint,
+  sessionHeaders,
+} from '../src/lib/login.bloks';
+
+const token = 'IGT:2:' + Buffer.from(JSON.stringify({ ds_user_id: '4242', sessionid: 'x' })).toString('base64');
+
+describe('bloksExtractSession', () => {
+  it('reads token and user id from the body and rur/claim from the headers', () => {
+    const raw = JSON.stringify({ layout: { token: `Bearer ${token}` } }).replace('Bearer ', '');
+    const s = bloksExtractSession(raw, { 'IG-Set-IG-U-RUR': 'EAG,4242,1', 'x-ig-set-www-claim': 'hmac.AR3' });
+
+    expect(s?.authorization).toBe(`Bearer ${token}`);
+    expect(s?.userId).toBe('4242');
+    expect(s?.rur).toBe('EAG,4242,1');
+    expect(s?.wwwClaim).toBe('hmac.AR3');
+  });
+
+  it('falls back to the authorization header', () => {
+    const s = bloksExtractSession('{}', { 'ig-set-authorization': `Bearer ${token}` });
+
+    expect(s?.authorization).toBe(`Bearer ${token}`);
+    expect(s?.userId).toBe('4242');
+  });
+
+  it('returns null without a session', () => {
+    expect(bloksExtractSession('{"layout":{}}')).toBeNull();
+  });
+
+  it('sessionHeaders gives the four headers an API call needs', () => {
+    expect(sessionHeaders({ authorization: 'Bearer a', userId: '1', rur: 'r', wwwClaim: 'c' })).toEqual({
+      'Authorization': 'Bearer a',
+      'Ig-U-Ds-User-Id': '1',
+      'Ig-U-Rur': 'r',
+      'X-Ig-Www-Claim': 'c',
+    });
+  });
+});
+
+describe('2FA helpers', () => {
+  it('offers both methods when the response names neither, and backup codes always', () => {
+    expect(detectTwoFactorMethods('{}')).toEqual(['totp', 'sms', 'backup_code']);
+  });
+
+  it('offers only what the response mentions', () => {
+    expect(detectTwoFactorMethods('..."totp"...')).toEqual(['totp', 'backup_code']);
+    expect(detectTwoFactorMethods('...SMS...')).toEqual(['sms', 'backup_code']);
+  });
+
+  it('extracts the 2FA context only when it starts with AW', () => {
+    const ctx = 'AW' + 'x'.repeat(60);
+
+    const pad = ',"pad":"' + 'y'.repeat(150) + '"'; // the scanner needs text after the value (as real responses have)
+
+    expect(bloksExtract2FAContext(`"two_step_verification_context":"${ctx}"${pad}`)).toBe(ctx);
+    expect(bloksExtract2FAContext('"two_step_verification_context":"nope"' + 'y'.repeat(150))).toBe('');
+  });
+
+  it('reads a masked phone hint', () => {
+    expect(extractPhoneHint('text sent to ** *** **12 now')).toContain('12');
+    expect(extractPhoneHint('nothing here')).toBe('');
+  });
+});
