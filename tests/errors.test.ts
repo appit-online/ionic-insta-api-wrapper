@@ -1,4 +1,4 @@
-import { classifyLoginResponse, extractCheckpointUrl, InstaLoginError } from '../src/lib/errors';
+import { bloksActionNames, describeResponse, classifyLoginResponse, extractCheckpointUrl, InstaLoginError } from '../src/lib/errors';
 
 describe('classifyLoginResponse', () => {
   it('knows a wrong password', () => {
@@ -56,5 +56,30 @@ describe('InstaLoginError', () => {
     expect(e instanceof Error).toBe(true);
     expect(e.code).toBe('checkpoint');
     expect(e.checkpointUrl).toContain('/challenge/');
+  });
+});
+
+
+describe('describeResponse (diagnosis hint of an unrecognised answer)', () => {
+  it('keeps only readable sentences, lower-cased, without digits', () => {
+    const raw = JSON.stringify({ a: { error_title: "Something went wrong", error_message: "Please try again 123456 later!", token: 'abcdefTOKEN123', id: 'x_y_z' } });
+    expect(describeResponse(raw)).toBe('something went wrong | please try again later!');
+  });
+
+  it('skips single words (tokens, ids) and returns an empty string for nothing readable', () => {
+    expect(describeResponse(JSON.stringify({ message: 'Bearer', title: 'abc123def' }))).toBe('');
+    expect(describeResponse('')).toBe('');
+  });
+});
+
+
+describe('bloksActionNames (diagnosis of the next call)', () => {
+  it('lists the two-step-verification identifiers of an answer once, lower-cased, without user data', () => {
+    const raw = '{"a":"com.bloks.www.two_step_verification.verify_code.async","b":"com.bloks.www.two_step_verification.send_code.async.","c":"com.bloks.www.two_step_verification.verify_code.async","d":"token=abc123"}';
+    expect(bloksActionNames(raw)).toEqual([
+      'com.bloks.www.two_step_verification.verify_code.async',
+      'com.bloks.www.two_step_verification.send_code.async',
+    ]);
+    expect(bloksActionNames('')).toEqual([]);
   });
 });

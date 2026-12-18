@@ -14,7 +14,7 @@ import { v4 as uuidv4 } from 'uuid';
 import * as forge from 'node-forge';
 import { HTTP } from '@awesome-cordova-plugins/http/ngx';
 import { DEFAULT_DEVICE_CONFIG, DeviceParams, deviceConfig, mergeDeviceParams } from '../device.config';
-import { classifyLoginResponse, extractCheckpointUrl, InstaLoginError } from './errors';
+import { bloksActionNames, classifyLoginResponse, describeResponse, extractCheckpointUrl, InstaLoginError } from './errors';
 
 export type TwoFactorMethod = 'sms' | 'totp' | 'backup_code';
 
@@ -153,7 +153,7 @@ export class BloksLoginService {
    * Chooses where the code comes from. 'sms' makes Instagram send a text message now.
    * Call after login() returned twoFactorRequired; verify2FA() then uses the chosen method.
    */
-  async selectTwoFactorMethod(method: TwoFactorMethod): Promise<{ method: TwoFactorMethod; phoneHint: string; approvalHint: boolean }> {
+  async selectTwoFactorMethod(method: TwoFactorMethod): Promise<{ method: TwoFactorMethod; phoneHint: string; approvalHint: boolean; hint: string; actions: string[] }> {
     this.requireContext();
 
     const ep = await this.callEntrypoint();
@@ -177,7 +177,7 @@ export class BloksLoginService {
 
     this.twoFactorMethod = method;
 
-    return { method, phoneHint: extractPhoneHint(navStr), approvalHint };
+    return { method, phoneHint: extractPhoneHint(navStr), approvalHint, hint: describeResponse(navStr), actions: bloksActionNames(navStr) };
   }
 
   /** asks for a new SMS code (authenticator and backup codes cannot be re-sent) */
@@ -193,6 +193,8 @@ export class BloksLoginService {
     this.requireContext();
     const chosen = method || (this.twoFactorMethod || undefined);
 
+    let unrecognised = '';
+    let unrecognisedStatus = 0;
     if (chosen) {
       const r = await this.callVerifyCodeChallenge(code, chosen);
       const rStr = JSON.stringify(r.body);
@@ -202,15 +204,17 @@ export class BloksLoginService {
       // a wrong code or an expired context is final: more attempts only risk a rate limit
       const known = classifyLoginResponse(rStr, r.status, 'twoFactor');
       if (known) throw this.errorFrom(rStr, r.status, 'twoFactor');
+      unrecognised = rStr;
+      unrecognisedStatus = r.status;
     }
 
-    if (!this.legacyFallback) return this.verify2FAOnce(code, chosen);
+    if (!this.legacyFallback) return this.verify2FAOnce(code, chosen, unrecognised, unrecognisedStatus);
 
     return this.verify2FAFallback(username, code, chosen);
   }
 
   // Single verify call without a method that was chosen before; a chosen method already had its one call above.
-  private async verify2FAOnce(code: string, chosen?: TwoFactorMethod): Promise<BloksLoginResult> {
+  private async verify2FAOnce(code: string, chosen?: TwoFactorMethod, rawAnswer = '', status = 0): Promise<BloksLoginResult> {
     if (!chosen) {
       const r = await this.callVerifyCode(code);
       const rStr = JSON.stringify(r.body);
@@ -220,7 +224,7 @@ export class BloksLoginService {
       if (classifyLoginResponse(rStr, r.status, 'twoFactor')) throw this.errorFrom(rStr, r.status, 'twoFactor');
     }
 
-    throw new InstaLoginError('unknown', 'ig: the code could not be verified');
+    throw new InstaLoginError('unknown', 'ig: the code could not be verified', { status: status || undefined, hint: describeResponse(rawAnswer) });
   }
 
   // The flow of the first version (direct verify, entrypoint, authenticator), for responses nothing above recognised.

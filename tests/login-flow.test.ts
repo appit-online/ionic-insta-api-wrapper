@@ -126,7 +126,7 @@ describe('2FA', () => {
     const { svc } = await startTwoFactor();
     const picked = await svc.selectTwoFactorMethod('sms');
 
-    expect(picked).toEqual({ method: 'sms', phoneHint: expect.stringContaining('12'), approvalHint: false });
+    expect(picked).toEqual({ method: 'sms', phoneHint: expect.stringContaining('12'), approvalHint: false, hint: expect.any(String), actions: expect.any(Array) });
     expect(count(PICK)).toBe(1);
   });
 

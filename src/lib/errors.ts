@@ -20,13 +20,16 @@ export class InstaLoginError extends Error {
   /** where Instagram wants the user to confirm the login (checkpoint), when the response had one */
   readonly checkpointUrl?: string;
   readonly status?: number;
+  /** short, redacted description of an answer nothing recognised (UI sentences only, no digits, no tokens); '' when none */
+  readonly hint: string;
 
-  constructor(code: InstaLoginErrorCode, message?: string, extra: { checkpointUrl?: string; status?: number } = {}) {
+  constructor(code: InstaLoginErrorCode, message?: string, extra: { checkpointUrl?: string; status?: number; hint?: string } = {}) {
     super(message || `ig: ${code}`);
     this.name = 'InstaLoginError';
     this.code = code;
     this.checkpointUrl = extra.checkpointUrl;
     this.status = extra.status;
+    this.hint = extra.hint ?? '';
     // ES2018 target: keep instanceof working for subclasses of Error
     Object.setPrototypeOf(this, InstaLoginError.prototype);
   }
@@ -60,6 +63,44 @@ export function classifyLoginResponse(raw: string, status = 0, phase: 'login' | 
   if (has(text, BAD_USER)) return 'invalid_username';
 
   return null;
+}
+
+const HINT_KEYS = ['error_message', 'error_title', 'message', 'title', 'subtitle', 'text', 'body', 'description'];
+
+/**
+ * A short description of an answer that nothing recognised, for the diagnosis log of the app: only the readable sentences
+ * of the screen (error title / message, up to 4), lower-cased, digits and everything but letters and basic punctuation
+ * removed, 100 characters each. Values without a space are skipped (tokens, ids, markers), so no secret can pass.
+ */
+export function describeResponse(raw: string): string {
+  const text = String(raw || '');
+  const found: string[] = [];
+  const pattern = new RegExp(`"(?:${HINT_KEYS.join('|')})"\\s*:\\s*"((?:[^"\\\\]|\\\\.){3,300})"`, 'gi');
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text)) !== null && found.length < 4) {
+    const clean = match[1]
+      .replace(/\\u[0-9a-f]{4}|\\./gi, ' ')
+      .toLowerCase()
+      .replace(/[^a-z ,.'!?-]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 100);
+    if (clean.includes(' ') && !found.includes(clean)) {
+      found.push(clean);
+    }
+  }
+
+  return found.join(' | ');
+}
+
+/**
+ * The names of the two-step-verification screens and actions a Bloks answer refers to (e.g. "...two_step_verification.verify_code.async"):
+ * fixed identifiers, no user data. They show which call comes next (for instance an explicit "send code" step), for the diagnosis log.
+ */
+export function bloksActionNames(raw: string): string[] {
+  const names = String(raw || '').match(/com\.bloks\.www\.two_step_verification\.[a-z0-9_.]{2,80}/gi) ?? [];
+
+  return [...new Set(names.map(n => n.toLowerCase().replace(/\.+$/, '')))].slice(0, 12);
 }
 
 /** the checkpoint / challenge url inside a response, if any (only instagram.com or facebook.com, https) */
