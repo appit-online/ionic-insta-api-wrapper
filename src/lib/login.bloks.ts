@@ -155,7 +155,7 @@ export class BloksLoginService {
    * Chooses where the code comes from. 'sms' makes Instagram send a text message now.
    * Call after login() returned twoFactorRequired; verify2FA() then uses the chosen method.
    */
-  async selectTwoFactorMethod(method: TwoFactorMethod): Promise<{ method: TwoFactorMethod; phoneHint: string; approvalHint: boolean; hint: string; actions: string[]; markers: string[]; screenStatus?: number }> {
+  async selectTwoFactorMethod(method: TwoFactorMethod): Promise<{ method: TwoFactorMethod; phoneHint: string; approvalHint: boolean; hint: string; actions: string[]; markers: string[]; screenStatus?: number; sendStatus?: number }> {
     this.requireContext();
 
     const ep = await this.callEntrypoint();
@@ -166,6 +166,16 @@ export class BloksLoginService {
     const approvalHint = bloksDetectAirwave(epStr);
     if (approvalHint) {
       await this.callMethodPicker();
+    }
+
+    // Diagnosis for the other methods: the picker screen names the methods Instagram offers (identifiers only, see markers)
+    let pickerStr = '';
+    if (method !== 'sms' && !approvalHint) {
+      try {
+        pickerStr = JSON.stringify((await this.callMethodPicker()).body);
+      } catch (_) {
+        pickerStr = '';
+      }
     }
 
     const nav = await this.callMethodPickerNavigation(method);
@@ -186,6 +196,7 @@ export class BloksLoginService {
     // The picker answer only points to the screen "enter the code" (…enter_sms_code); like the app, open it: the text message is sent
     // when that screen is requested. A failure here is not fatal, the code step still works (the user can ask again).
     let screenStatus: number | undefined;
+    let sendStatus: number | undefined;
     const screen = method === 'sms' ? actions.find(a => a.endsWith('.enter_sms_code')) : undefined;
     if (screen) {
       try {
@@ -196,15 +207,31 @@ export class BloksLoginService {
         phoneHint = phoneHint || extractPhoneHint(shownStr);
         hint = [hint, describeResponse(shownStr)].filter(Boolean).join(' | ');
         actions = [...new Set([...actions, ...bloksActionNames(shownStr)])].slice(0, 12);
+
+        // The code screen offers the explicit "send code" action (like the web page, where choosing the method and sending are two
+        // steps): without it Instagram answers "ok" and sends nothing.
+        const sendAction = actions.find(a => a.endsWith('.send_code.async'));
+        if (sendAction) {
+          try {
+            const sent = await this.callSendCode(sendAction, method);
+            sendStatus = sent.status;
+            const sentStr = JSON.stringify(sent.body);
+            this.adoptContext(sentStr);
+            phoneHint = phoneHint || extractPhoneHint(sentStr);
+            hint = [hint, describeResponse(sentStr)].filter(Boolean).join(' | ');
+          } catch (e) {
+            sendStatus = Number((e as { status?: number })?.status) || -1;
+          }
+        }
       } catch (e) {
         screenStatus = Number((e as { status?: number })?.status) || -1;
         hint = [hint, 'the code screen could not be opened'].filter(Boolean).join(' | ');
       }
     }
 
-    const markers = [...new Set([...twoFactorMarkers(epStr), ...twoFactorMarkers(navStr)])].slice(0, 24);
+    const markers = [...new Set([...twoFactorMarkers(epStr), ...twoFactorMarkers(pickerStr), ...twoFactorMarkers(navStr)])].slice(0, 24);
 
-    return { method, phoneHint, approvalHint, hint, actions, markers, ...(screenStatus !== undefined ? { screenStatus } : {}) };
+    return { method, phoneHint, approvalHint, hint, actions, markers, ...(screenStatus !== undefined ? { screenStatus } : {}), ...(sendStatus !== undefined ? { sendStatus } : {}) };
   }
 
   /** asks for a new SMS code (authenticator and backup codes cannot be re-sent) */
@@ -418,6 +445,27 @@ export class BloksLoginService {
       },
       'IgApi: bloks/async_action/com.bloks.www.two_step_verification.entrypoint/',
     );
+  }
+
+  /** The explicit "send the code" action of the code screen (sends the text message for 'sms'). */
+  private callSendCode(name: string, method: TwoFactorMethod): Promise<BloksResponse> {
+    return this.bloksRequest(`bloks/apps/${name}/`, {
+      client_input_params: {
+        device_id: this.androidDeviceId,
+        machine_id: uuidv4(),
+        family_device_id: this.phoneId,
+        cloud_trust_token: null,
+        network_bssid: null,
+      },
+      server_params: {
+        two_step_verification_context: this.bloks2FAContext,
+        flow_source: 'two_factor_login',
+        challenge: method,
+        device_id: this.androidDeviceId,
+        family_device_id: this.phoneId,
+        INTERNAL_INFRA_screen_id: this.bloks2FAScreenID,
+      },
+    }, `IgApi: bloks/async_action/${name}/`);
   }
 
   /** Opens a two-step-verification screen the previous answer pointed to (e.g. "enter the SMS code"). */
@@ -683,7 +731,8 @@ export function sessionHeaders(result: BloksLoginResult): Record<string, string>
 
 /** which 2FA methods to offer, the one the response points to first; backup codes always work */
 export function detectTwoFactorMethods(rawStr: string): TwoFactorMethod[] {
-  const text = rawStr.toLowerCase();
+  // "should_fallback_to_sms" is a parameter name of every 2FA answer, not an offer of the SMS method
+  const text = rawStr.toLowerCase().replace(/should_fallback_to_sms/g, '');
   const totp = text.includes('totp') || text.includes('authentication_app') || text.includes('auth_app');
   const sms = text.includes('sms') || text.includes('text_message');
   const methods: TwoFactorMethod[] = [];

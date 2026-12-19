@@ -142,6 +142,18 @@ describe('2FA', () => {
     expect(picked.actions).toContain('com.bloks.www.two_step_verification.enter_sms_code');
   });
 
+  it('SMS: when the code screen offers send_code.async, it is called (the explicit "send code" step)', async () => {
+    const { svc } = await startTwoFactor();
+    mockRoutes[PICK] = [{ data: { layout: `"com.bloks.www.two_step_verification.enter_sms_code" "two_step_verification_context":"${ctx}"${pad}` } }];
+    mockRoutes['two_step_verification.enter_sms_code/'] = [{ data: { layout: `"com.bloks.www.two_step_verification.send_code.async" "two_step_verification_context":"${ctx}"${pad}` } }];
+    mockRoutes['two_step_verification.send_code.async/'] = [{ data: { layout: `code sent to ** *** **12 "two_step_verification_context":"${ctx}"${pad}` } }];
+    const picked = await svc.selectTwoFactorMethod('sms');
+
+    expect(count('two_step_verification.send_code.async/')).toBe(1);
+    expect(picked.sendStatus).toBe(200);
+    expect(picked.phoneHint).toContain('12');
+  });
+
   it('SMS: an error answer of the code screen does not break the method choice, other methods never open it', async () => {
     const { svc } = await startTwoFactor();
     mockRoutes[PICK] = [{ data: { layout: `"com.bloks.www.two_step_verification.enter_sms_code" "two_step_verification_context":"${ctx}"${pad}` } }];

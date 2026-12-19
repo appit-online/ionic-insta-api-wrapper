@@ -45,6 +45,8 @@ describe('bloksExtractSession', () => {
 describe('2FA helpers', () => {
   it('offers both methods when the response names neither, and backup codes always', () => {
     expect(detectTwoFactorMethods('{}')).toEqual(['totp', 'sms', 'backup_code']);
+    // the parameter name of every answer is no offer of SMS: the authenticator app stays selectable
+    expect(detectTwoFactorMethods('"should_fallback_to_sms":false')).toEqual(['totp', 'sms', 'backup_code']);
   });
 
   it('offers only what the response mentions', () => {
