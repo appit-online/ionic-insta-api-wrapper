@@ -177,7 +177,27 @@ export class BloksLoginService {
 
     this.twoFactorMethod = method;
 
-    return { method, phoneHint: extractPhoneHint(navStr), approvalHint, hint: describeResponse(navStr), actions: bloksActionNames(navStr) };
+    let phoneHint = extractPhoneHint(navStr);
+    let hint = describeResponse(navStr);
+    let actions = bloksActionNames(navStr);
+
+    // The picker answer only points to the screen "enter the code" (…enter_sms_code); like the app, open it: the text message is sent
+    // when that screen is requested. A failure here is not fatal, the code step still works (the user can ask again).
+    const screen = method === 'sms' ? actions.find(a => a.endsWith('.enter_sms_code')) : undefined;
+    if (screen) {
+      try {
+        const shown = await this.callScreen(screen);
+        const shownStr = JSON.stringify(shown.body);
+        this.adoptContext(shownStr);
+        phoneHint = phoneHint || extractPhoneHint(shownStr);
+        hint = [hint, describeResponse(shownStr)].filter(Boolean).join(' | ');
+        actions = [...new Set([...actions, ...bloksActionNames(shownStr)])].slice(0, 12);
+      } catch (_) {
+        hint = [hint, 'the code screen could not be opened'].filter(Boolean).join(' | ');
+      }
+    }
+
+    return { method, phoneHint, approvalHint, hint, actions };
   }
 
   /** asks for a new SMS code (authenticator and backup codes cannot be re-sent) */
@@ -391,6 +411,20 @@ export class BloksLoginService {
       },
       'IgApi: bloks/async_action/com.bloks.www.two_step_verification.entrypoint/',
     );
+  }
+
+  /** Opens a two-step-verification screen the previous answer pointed to (e.g. "enter the SMS code"). */
+  private callScreen(name: string): Promise<BloksResponse> {
+    return this.bloksRequest(`bloks/apps/${name}/`, {
+      client_input_params: { device_id: this.androidDeviceId, is_whatsapp_installed: 0, machine_id: uuidv4() },
+      server_params: {
+        two_step_verification_context: this.bloks2FAContext,
+        flow_source: 'two_factor_login',
+        device_id: this.androidDeviceId,
+        family_device_id: this.phoneId,
+        INTERNAL_INFRA_screen_id: this.bloks2FAScreenID,
+      },
+    }, `IgApi: bloks/async_action/${name}/`);
   }
 
   private callMethodPicker(): Promise<BloksResponse> {

@@ -130,6 +130,30 @@ describe('2FA', () => {
     expect(count(PICK)).toBe(1);
   });
 
+  it('SMS: when the picker answer points to the "enter the SMS code" screen, that screen is opened (the SMS is sent then)', async () => {
+    const { svc } = await startTwoFactor();
+    mockRoutes[PICK] = [{ data: { layout: `"com.bloks.www.two_step_verification.enter_sms_code" "two_step_verification_context":"${ctx}"${pad}` } }];
+    mockRoutes['two_step_verification.enter_sms_code/'] = [{ data: { layout: `code sent to ** *** **12 "two_step_verification_context":"${ctx}"${pad}` } }];
+    const picked = await svc.selectTwoFactorMethod('sms');
+
+    expect(count('two_step_verification.enter_sms_code/')).toBe(1);
+    expect(picked.phoneHint).toContain('12');
+    expect(picked.actions).toContain('com.bloks.www.two_step_verification.enter_sms_code');
+  });
+
+  it('SMS: an error answer of the code screen does not break the method choice, other methods never open it', async () => {
+    const { svc } = await startTwoFactor();
+    mockRoutes[PICK] = [{ data: { layout: `"com.bloks.www.two_step_verification.enter_sms_code" "two_step_verification_context":"${ctx}"${pad}` } }];
+    mockRoutes['two_step_verification.enter_sms_code/'] = [{ data: {}, status: 500 }];
+    const picked = await svc.selectTwoFactorMethod('sms');
+    expect(picked.method).toBe('sms');
+
+    mockRoutes[PICK] = [{ data: { layout: `"com.bloks.www.two_step_verification.enter_sms_code" "two_step_verification_context":"${ctx}"${pad}` } }];
+    const before = count('two_step_verification.enter_sms_code/');
+    await svc.selectTwoFactorMethod('totp');
+    expect(count('two_step_verification.enter_sms_code/')).toBe(before);
+  });
+
   it('an approval on another device is reported as approvalHint', async () => {
     const { svc } = await startTwoFactor();
     mockRoutes[ENTRY] = [{ data: { layout: `approve_from_another_device "two_step_verification_context":"${ctx}"${pad}` } }];
