@@ -126,7 +126,7 @@ describe('2FA', () => {
     const { svc } = await startTwoFactor();
     const picked = await svc.selectTwoFactorMethod('sms');
 
-    expect(picked).toEqual({ method: 'sms', phoneHint: expect.stringContaining('12'), approvalHint: false, hint: expect.any(String), actions: expect.any(Array), markers: expect.any(Array) });
+    expect(picked).toEqual({ method: 'sms', phoneHint: expect.stringContaining('12'), approvalHint: false, hint: expect.any(String), actions: expect.any(Array), markers: expect.any(Array), challenge: 'sms' });
     expect(count(PICK)).toBe(1);
   });
 
@@ -165,6 +165,21 @@ describe('2FA', () => {
     const before = count('two_step_verification.enter_sms_code/');
     await svc.selectTwoFactorMethod('totp');
     expect(count('two_step_verification.enter_sms_code/')).toBe(before);
+  });
+
+  it('a method name Instagram rejects with a server field error is retried with the next spelling and verify uses the accepted one', async () => {
+    const { svc } = await startTwoFactor();
+    const field = { data: { layout: 'payload returned is null. a server error fieldexception occured' }, status: 404 };
+    const ok = { data: { layout: `ok "two_step_verification_context":"${ctx}"${pad}` } };
+    mockRoutes[PICK] = [field, field, ok];
+    const picked = await svc.selectTwoFactorMethod('backup_code');
+
+    expect(picked.challenge).toBe('BACKUP_CODE');
+    expect(count(PICK)).toBe(3);
+
+    mockRoutes[VERIFY] = [{ data: { layout: `"${token}"` }, headers: sessionHeaders }];
+    await svc.verify2FA('mia', '12345678', 'backup_code');
+    expect(mockCalls.filter(u => u.includes(VERIFY)).length).toBe(1);
   });
 
   it('an approval on another device is reported as approvalHint', async () => {

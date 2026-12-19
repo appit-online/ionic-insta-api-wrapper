@@ -18,6 +18,18 @@ import { bloksActionNames, classifyLoginResponse, describeResponse, extractCheck
 
 export type TwoFactorMethod = 'sms' | 'totp' | 'backup_code';
 
+/** Spellings of the method name Instagram may expect, tried in order; the first one without a server field error is kept. */
+export const CHALLENGE_NAMES: Record<TwoFactorMethod, string[]> = {
+  sms: ['sms', 'SMS'],
+  totp: ['totp', 'TOTP'],
+  backup_code: ['backup_code', 'backup_codes', 'BACKUP_CODE', 'BACKUP_CODES', 'recovery_code'],
+};
+
+/** "payload returned is null ... FieldException": the request had a field Instagram did not accept (wrong name or value). */
+export function isFieldError(raw: string, status: number): boolean {
+  return status === 404 || /fieldexception|payload returned is null/i.test(String(raw || ''));
+}
+
 export interface BloksLoginResult {
   twoFactorRequired?: boolean;
   authorization?: string; // Bearer IGT:2:...
@@ -51,6 +63,8 @@ export class BloksLoginService {
   private bloks2FAContext  = '';
   private bloks2FAScreenID = '';
   private twoFactorMethod: TwoFactorMethod | '' = '';
+  /** the spelling of each method name that Instagram accepted in this sign in (default: the method name itself) */
+  private challengeNames: Partial<Record<TwoFactorMethod, string>> = {};
   // per-instance overrides (LoginService.setDeviceParams); without them the module-wide deviceConfig applies
   private userAgentOverride?: string;
   private bloksVersionOverride?: string;
@@ -93,6 +107,7 @@ export class BloksLoginService {
   /** forgets a pending 2FA (back to the first step, logout) */
   reset(): void {
     this.bloks2FAContext = '';
+    this.challengeNames = {};
     this.bloks2FAScreenID = '';
     this.twoFactorMethod = '';
   }
@@ -155,7 +170,7 @@ export class BloksLoginService {
    * Chooses where the code comes from. 'sms' makes Instagram send a text message now.
    * Call after login() returned twoFactorRequired; verify2FA() then uses the chosen method.
    */
-  async selectTwoFactorMethod(method: TwoFactorMethod): Promise<{ method: TwoFactorMethod; phoneHint: string; approvalHint: boolean; hint: string; actions: string[]; markers: string[]; screenStatus?: number; sendStatus?: number }> {
+  async selectTwoFactorMethod(method: TwoFactorMethod): Promise<{ method: TwoFactorMethod; phoneHint: string; approvalHint: boolean; hint: string; actions: string[]; markers: string[]; screenStatus?: number; sendStatus?: number; challenge: string }> {
     this.requireContext();
 
     const ep = await this.callEntrypoint();
@@ -178,8 +193,21 @@ export class BloksLoginService {
       }
     }
 
-    const nav = await this.callMethodPickerNavigation(method);
-    const navStr = JSON.stringify(nav.body);
+    let nav = await this.callMethodPickerNavigation(method);
+    let navStr = JSON.stringify(nav.body);
+    let challenge: string = method;
+    for (const name of CHALLENGE_NAMES[method].slice(1)) {
+      if (!isFieldError(navStr, nav.status)) {
+        break;
+      }
+      nav = await this.callMethodPickerNavigation(name);
+      navStr = JSON.stringify(nav.body);
+      challenge = name;
+    }
+    if (isFieldError(navStr, nav.status)) {
+      challenge = method;
+    }
+    this.challengeNames[method] = challenge;
     this.adoptContext(navStr);
 
     const failure = classifyLoginResponse(navStr, nav.status, 'twoFactor');
@@ -197,6 +225,7 @@ export class BloksLoginService {
     // when that screen is requested. A failure here is not fatal, the code step still works (the user can ask again).
     let screenStatus: number | undefined;
     let sendStatus: number | undefined;
+    let sendChallenge = '';
     const screen = method === 'sms' ? actions.find(a => a.endsWith('.enter_sms_code')) : undefined;
     if (screen) {
       try {
@@ -213,9 +242,17 @@ export class BloksLoginService {
         const sendAction = actions.find(a => a.endsWith('.send_code.async'));
         if (sendAction) {
           try {
-            const sent = await this.callSendCode(sendAction, method);
+            let sent = await this.callSendCode(sendAction, challenge);
+            let sentStr = JSON.stringify(sent.body);
+            for (const name of CHALLENGE_NAMES[method].slice(1)) {
+              if (!isFieldError(sentStr, sent.status)) {
+                break;
+              }
+              sent = await this.callSendCode(sendAction, name);
+              sentStr = JSON.stringify(sent.body);
+              sendChallenge = name;
+            }
             sendStatus = sent.status;
-            const sentStr = JSON.stringify(sent.body);
             this.adoptContext(sentStr);
             phoneHint = phoneHint || extractPhoneHint(sentStr);
             hint = [hint, describeResponse(sentStr)].filter(Boolean).join(' | ');
@@ -231,7 +268,7 @@ export class BloksLoginService {
 
     const markers = [...new Set([...twoFactorMarkers(epStr), ...twoFactorMarkers(pickerStr), ...twoFactorMarkers(navStr)])].slice(0, 24);
 
-    return { method, phoneHint, approvalHint, hint, actions, markers, ...(screenStatus !== undefined ? { screenStatus } : {}), ...(sendStatus !== undefined ? { sendStatus } : {}) };
+    return { method, phoneHint, approvalHint, hint, actions, markers, ...(screenStatus !== undefined ? { screenStatus } : {}), ...(sendStatus !== undefined ? { sendStatus } : {}), challenge: [challenge, sendChallenge].filter(Boolean).join(' ') };
   }
 
   /** asks for a new SMS code (authenticator and backup codes cannot be re-sent) */
@@ -250,7 +287,7 @@ export class BloksLoginService {
     let unrecognised = '';
     let unrecognisedStatus = 0;
     if (chosen) {
-      const r = await this.callVerifyCodeChallenge(code, chosen);
+      const r = await this.callVerifyCodeChallenge(code, this.challengeOf(chosen));
       const rStr = JSON.stringify(r.body);
       const session = bloksExtractSession(rStr, r.headers);
       if (session) { this.reset(); return session; }
@@ -307,7 +344,7 @@ export class BloksLoginService {
 
     // Attempt 3: verify_code with the challenge, then with the screen id
     try {
-      const r3 = await this.callVerifyCodeChallenge(code, method || 'totp');
+      const r3 = await this.callVerifyCodeChallenge(code, this.challengeOf(method || 'totp'));
       const s3 = bloksExtractSession(JSON.stringify(r3.body), r3.headers);
       if (s3) { this.reset(); return s3; }
       const known = classifyLoginResponse(JSON.stringify(r3.body), r3.status, 'twoFactor');
@@ -448,7 +485,7 @@ export class BloksLoginService {
   }
 
   /** The explicit "send the code" action of the code screen (sends the text message for 'sms'). */
-  private callSendCode(name: string, method: TwoFactorMethod): Promise<BloksResponse> {
+  private callSendCode(name: string, challenge: string): Promise<BloksResponse> {
     return this.bloksRequest(`bloks/apps/${name}/`, {
       client_input_params: {
         device_id: this.androidDeviceId,
@@ -460,12 +497,16 @@ export class BloksLoginService {
       server_params: {
         two_step_verification_context: this.bloks2FAContext,
         flow_source: 'two_factor_login',
-        challenge: method,
+        challenge,
         device_id: this.androidDeviceId,
         family_device_id: this.phoneId,
         INTERNAL_INFRA_screen_id: this.bloks2FAScreenID,
       },
     }, `IgApi: bloks/async_action/${name}/`);
+  }
+
+  private challengeOf(method: TwoFactorMethod): string {
+    return this.challengeNames[method] ?? method;
   }
 
   /** Opens a two-step-verification screen the previous answer pointed to (e.g. "enter the SMS code"). */
@@ -499,7 +540,7 @@ export class BloksLoginService {
     );
   }
 
-  private callMethodPickerNavigation(method: TwoFactorMethod): Promise<BloksResponse> {
+  private callMethodPickerNavigation(method: string): Promise<BloksResponse> {
     return this.bloksRequest(
       'bloks/apps/com.bloks.www.two_step_verification.method_picker.navigation.async/',
       {
@@ -543,7 +584,7 @@ export class BloksLoginService {
     );
   }
 
-  private callVerifyCodeChallenge(code: string, method: TwoFactorMethod): Promise<BloksResponse> {
+  private callVerifyCodeChallenge(code: string, method: string): Promise<BloksResponse> {
     return this.bloksRequest(
       'bloks/apps/com.bloks.www.two_step_verification.verify_code.async/',
       {
@@ -732,7 +773,8 @@ export function sessionHeaders(result: BloksLoginResult): Record<string, string>
 /** which 2FA methods to offer, the one the response points to first; backup codes always work */
 export function detectTwoFactorMethods(rawStr: string): TwoFactorMethod[] {
   // "should_fallback_to_sms" is a parameter name of every 2FA answer, not an offer of the SMS method
-  const text = rawStr.toLowerCase().replace(/should_fallback_to_sms/g, '');
+  // Long words without a space are tokens and contexts (random letters, they can contain "sms" or "totp" by chance), no offer
+  const text = rawStr.toLowerCase().replace(/should_fallback_to_sms/g, '').replace(/[a-z0-9_\-+/=]{24,}/g, ' ');
   const totp = text.includes('totp') || text.includes('authentication_app') || text.includes('auth_app');
   const sms = text.includes('sms') || text.includes('text_message');
   const methods: TwoFactorMethod[] = [];
