@@ -115,6 +115,24 @@ export function twoFactorMarkers(raw: string): string[] {
   return [...new Set(tokens.filter(t => MARKER_WORDS.some(w => t.includes(w))))].slice(0, 24);
 }
 
+/**
+ * Identifier-like words (lower-case letters, digits, "_") within `radius` characters around the first mention of `needle`: the names
+ * of the parameters an action of a Bloks screen expects, for the diagnosis log. No free text, no values (digits-only and long
+ * tokens are dropped), at most 40.
+ */
+export function identifiersNear(raw: string, needle: string, radius = 1500): string[] {
+  const text = String(raw || '');
+  const at = text.toLowerCase().indexOf(needle.toLowerCase());
+  if (at < 0) {
+    return [];
+  }
+
+  const window = text.slice(Math.max(0, at - radius), at + radius).toLowerCase();
+  const tokens = window.match(/[a-z][a-z0-9_]{2,40}/g) ?? [];
+
+  return [...new Set(tokens.filter(t => t.includes('_')))].slice(0, 40);
+}
+
 /** the checkpoint / challenge url inside a response, if any (only instagram.com or facebook.com, https) */
 export function extractCheckpointUrl(raw: string): string {
   const text = String(raw || '').replace(/\\\//g, '/');

@@ -14,7 +14,7 @@ import { v4 as uuidv4 } from 'uuid';
 import * as forge from 'node-forge';
 import { HTTP } from '@awesome-cordova-plugins/http/ngx';
 import { DEFAULT_DEVICE_CONFIG, DeviceParams, deviceConfig, mergeDeviceParams } from '../device.config';
-import { bloksActionNames, classifyLoginResponse, describeResponse, extractCheckpointUrl, InstaLoginError, twoFactorMarkers } from './errors';
+import { bloksActionNames, classifyLoginResponse, describeResponse, extractCheckpointUrl, identifiersNear, InstaLoginError, twoFactorMarkers } from './errors';
 
 export type TwoFactorMethod = 'sms' | 'totp' | 'backup_code';
 
@@ -170,7 +170,7 @@ export class BloksLoginService {
    * Chooses where the code comes from. 'sms' makes Instagram send a text message now.
    * Call after login() returned twoFactorRequired; verify2FA() then uses the chosen method.
    */
-  async selectTwoFactorMethod(method: TwoFactorMethod): Promise<{ method: TwoFactorMethod; phoneHint: string; approvalHint: boolean; hint: string; actions: string[]; markers: string[]; screenStatus?: number; sendStatus?: number; challenge: string }> {
+  async selectTwoFactorMethod(method: TwoFactorMethod): Promise<{ method: TwoFactorMethod; phoneHint: string; approvalHint: boolean; hint: string; actions: string[]; markers: string[]; screenStatus?: number; sendStatus?: number; challenge: string; params?: string[] }> {
     this.requireContext();
 
     const ep = await this.callEntrypoint();
@@ -226,6 +226,7 @@ export class BloksLoginService {
     let screenStatus: number | undefined;
     let sendStatus: number | undefined;
     let sendChallenge = '';
+    let params: string[] | undefined;
     const screen = method === 'sms' ? actions.find(a => a.endsWith('.enter_sms_code')) : undefined;
     if (screen) {
       try {
@@ -240,6 +241,8 @@ export class BloksLoginService {
         // The code screen offers the explicit "send code" action (like the web page, where choosing the method and sending are two
         // steps): without it Instagram answers "ok" and sends nothing.
         const sendAction = actions.find(a => a.endsWith('.send_code.async'));
+        // the names of the parameters the screen gives to that action (for the diagnosis log)
+        params = identifiersNear(shownStr, 'send_code');
         if (sendAction) {
           try {
             let sent = await this.callSendCode(sendAction, challenge);
@@ -268,7 +271,7 @@ export class BloksLoginService {
 
     const markers = [...new Set([...twoFactorMarkers(epStr), ...twoFactorMarkers(pickerStr), ...twoFactorMarkers(navStr)])].slice(0, 24);
 
-    return { method, phoneHint, approvalHint, hint, actions, markers, ...(screenStatus !== undefined ? { screenStatus } : {}), ...(sendStatus !== undefined ? { sendStatus } : {}), challenge: [challenge, sendChallenge].filter(Boolean).join(' ') };
+    return { method, phoneHint, approvalHint, hint, actions, markers, ...(screenStatus !== undefined ? { screenStatus } : {}), ...(sendStatus !== undefined ? { sendStatus } : {}), challenge: [challenge, sendChallenge].filter(Boolean).join(' '), ...(params?.length ? { params } : {}) };
   }
 
   /** asks for a new SMS code (authenticator and backup codes cannot be re-sent) */

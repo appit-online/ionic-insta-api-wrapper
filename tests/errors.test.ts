@@ -1,4 +1,4 @@
-import { twoFactorMarkers, bloksActionNames, describeResponse, classifyLoginResponse, extractCheckpointUrl, InstaLoginError } from '../src/lib/errors';
+import { identifiersNear, twoFactorMarkers, bloksActionNames, describeResponse, classifyLoginResponse, extractCheckpointUrl, InstaLoginError } from '../src/lib/errors';
 
 describe('classifyLoginResponse', () => {
   it('knows a wrong password', () => {
@@ -90,5 +90,17 @@ describe('twoFactorMarkers (names Instagram uses for the verification methods)',
     const raw = '{"a":"TOTP_AUTH_APP","b":"sms_code","c":"backup_codes","d":"sms_code","e":"Hello world 123456","f":"layout"}';
     expect(twoFactorMarkers(raw)).toEqual(['totp_auth_app', 'sms_code', 'backup_codes']);
     expect(twoFactorMarkers('')).toEqual([]);
+  });
+});
+
+
+describe('identifiersNear (parameter names around an action)', () => {
+  it('returns snake_case words near the needle, once, no values', () => {
+    const raw = '{"x":"unrelated_far_word"' + ' '.repeat(2000) + '"send_code.async","server_params":{"masked_contact_point":"+49123","two_step_verification_context":"abc"}}';
+    const found = identifiersNear(raw, 'send_code', 400);
+
+    expect(found).toEqual(expect.arrayContaining(['server_params', 'masked_contact_point', 'two_step_verification_context']));
+    expect(found).not.toContain('unrelated_far_word');
+    expect(identifiersNear(raw, 'nothing_like_this')).toEqual([]);
   });
 });
