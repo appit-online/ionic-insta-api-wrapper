@@ -103,6 +103,18 @@ export function bloksActionNames(raw: string): string[] {
   return [...new Set(names.map(n => n.toLowerCase().replace(/\.+$/, '')))].slice(0, 12);
 }
 
+const MARKER_WORDS = ['sms', 'totp', 'authent', 'whatsapp', 'backup', 'recover', 'otp', 'tfa', 'method', 'challenge', 'code'];
+
+/**
+ * Identifier-like words of an answer that point to verification methods (sms, totp, authenticator, backup ...): lower-case letters,
+ * digits and "_" only, at most 24. They show the names Instagram really uses for the methods, for the diagnosis log.
+ */
+export function twoFactorMarkers(raw: string): string[] {
+  const tokens = String(raw || '').toLowerCase().match(/[a-z][a-z0-9_]{2,40}/g) ?? [];
+
+  return [...new Set(tokens.filter(t => MARKER_WORDS.some(w => t.includes(w))))].slice(0, 24);
+}
+
 /** the checkpoint / challenge url inside a response, if any (only instagram.com or facebook.com, https) */
 export function extractCheckpointUrl(raw: string): string {
   const text = String(raw || '').replace(/\\\//g, '/');

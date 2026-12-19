@@ -14,7 +14,7 @@ import { v4 as uuidv4 } from 'uuid';
 import * as forge from 'node-forge';
 import { HTTP } from '@awesome-cordova-plugins/http/ngx';
 import { DEFAULT_DEVICE_CONFIG, DeviceParams, deviceConfig, mergeDeviceParams } from '../device.config';
-import { bloksActionNames, classifyLoginResponse, describeResponse, extractCheckpointUrl, InstaLoginError } from './errors';
+import { bloksActionNames, classifyLoginResponse, describeResponse, extractCheckpointUrl, InstaLoginError, twoFactorMarkers } from './errors';
 
 export type TwoFactorMethod = 'sms' | 'totp' | 'backup_code';
 
@@ -30,6 +30,8 @@ export interface BloksLoginResult {
   twoFactorMethods?: TwoFactorMethod[];
   /** 2FA only: where an SMS code goes, as far as Instagram shows it (e.g. "** *** **12") */
   phoneHint?: string;
+  /** 2FA only, for the diagnosis log: identifier-like words of the answer that point to verification methods */
+  markers?: string[];
 }
 
 export interface BloksResponse {
@@ -138,7 +140,7 @@ export class BloksLoginService {
       this.bloks2FAContext  = twoFACtx;
       this.bloks2FAScreenID = bloksExtractScreenID(rawStr);
       const methods = detectTwoFactorMethods(rawStr);
-      return { twoFactorRequired: true, twoFactorMethods: methods, phoneHint: extractPhoneHint(rawStr) };
+      return { twoFactorRequired: true, twoFactorMethods: methods, phoneHint: extractPhoneHint(rawStr), markers: twoFactorMarkers(rawStr) };
     }
 
     const session = bloksExtractSession(rawStr, resp.headers);
@@ -153,7 +155,7 @@ export class BloksLoginService {
    * Chooses where the code comes from. 'sms' makes Instagram send a text message now.
    * Call after login() returned twoFactorRequired; verify2FA() then uses the chosen method.
    */
-  async selectTwoFactorMethod(method: TwoFactorMethod): Promise<{ method: TwoFactorMethod; phoneHint: string; approvalHint: boolean; hint: string; actions: string[] }> {
+  async selectTwoFactorMethod(method: TwoFactorMethod): Promise<{ method: TwoFactorMethod; phoneHint: string; approvalHint: boolean; hint: string; actions: string[]; markers: string[] }> {
     this.requireContext();
 
     const ep = await this.callEntrypoint();
@@ -197,7 +199,9 @@ export class BloksLoginService {
       }
     }
 
-    return { method, phoneHint, approvalHint, hint, actions };
+    const markers = [...new Set([...twoFactorMarkers(epStr), ...twoFactorMarkers(navStr)])].slice(0, 24);
+
+    return { method, phoneHint, approvalHint, hint, actions, markers };
   }
 
   /** asks for a new SMS code (authenticator and backup codes cannot be re-sent) */

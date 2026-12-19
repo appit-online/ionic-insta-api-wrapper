@@ -1,4 +1,4 @@
-import { bloksActionNames, describeResponse, classifyLoginResponse, extractCheckpointUrl, InstaLoginError } from '../src/lib/errors';
+import { twoFactorMarkers, bloksActionNames, describeResponse, classifyLoginResponse, extractCheckpointUrl, InstaLoginError } from '../src/lib/errors';
 
 describe('classifyLoginResponse', () => {
   it('knows a wrong password', () => {
@@ -81,5 +81,14 @@ describe('bloksActionNames (diagnosis of the next call)', () => {
       'com.bloks.www.two_step_verification.send_code.async',
     ]);
     expect(bloksActionNames('')).toEqual([]);
+  });
+});
+
+
+describe('twoFactorMarkers (names Instagram uses for the verification methods)', () => {
+  it('lists identifier-like method words once, lower-case, no free text', () => {
+    const raw = '{"a":"TOTP_AUTH_APP","b":"sms_code","c":"backup_codes","d":"sms_code","e":"Hello world 123456","f":"layout"}';
+    expect(twoFactorMarkers(raw)).toEqual(['totp_auth_app', 'sms_code', 'backup_codes']);
+    expect(twoFactorMarkers('')).toEqual([]);
   });
 });
