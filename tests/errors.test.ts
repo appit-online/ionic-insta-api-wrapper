@@ -1,4 +1,4 @@
-import { identifiersNear, twoFactorMarkers, bloksActionNames, describeResponse, classifyLoginResponse, extractCheckpointUrl, InstaLoginError } from '../src/lib/errors';
+import { extractMaskedContactPoint, identifiersNear, twoFactorMarkers, bloksActionNames, describeResponse, classifyLoginResponse, extractCheckpointUrl, InstaLoginError } from '../src/lib/errors';
 
 describe('classifyLoginResponse', () => {
   it('knows a wrong password', () => {
@@ -102,5 +102,15 @@ describe('identifiersNear (parameter names around an action)', () => {
     expect(found).toEqual(expect.arrayContaining(['server_params', 'masked_contact_point', 'two_step_verification_context']));
     expect(found).not.toContain('unrelated_far_word');
     expect(identifiersNear(raw, 'nothing_like_this')).toEqual([]);
+  });
+});
+
+
+describe('extractMaskedContactPoint (the number the SMS goes to, as Instagram shows it)', () => {
+  it('reads masked_cp, escaped or not, else the masked shape, else nothing', () => {
+    expect(extractMaskedContactPoint('{"masked_cp":"+***********47","x":1}')).toBe('+***********47');
+    expect(extractMaskedContactPoint('{"a":"{\\"masked_cp\\":\\"+***********47\\"}"}')).toBe('+***********47');
+    expect(extractMaskedContactPoint('sent to +*********12 now')).toBe('+*********12');
+    expect(extractMaskedContactPoint('nothing here')).toBe('');
   });
 });

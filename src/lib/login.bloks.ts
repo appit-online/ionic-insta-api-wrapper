@@ -14,7 +14,7 @@ import { v4 as uuidv4 } from 'uuid';
 import * as forge from 'node-forge';
 import { HTTP } from '@awesome-cordova-plugins/http/ngx';
 import { DEFAULT_DEVICE_CONFIG, DeviceParams, deviceConfig, mergeDeviceParams } from '../device.config';
-import { bloksActionNames, classifyLoginResponse, describeResponse, extractCheckpointUrl, identifiersNear, InstaLoginError, twoFactorMarkers } from './errors';
+import { bloksActionNames, classifyLoginResponse, describeResponse, extractCheckpointUrl, extractMaskedContactPoint, identifiersNear, InstaLoginError, twoFactorMarkers } from './errors';
 
 export type TwoFactorMethod = 'sms' | 'totp' | 'backup_code';
 
@@ -65,6 +65,8 @@ export class BloksLoginService {
   private twoFactorMethod: TwoFactorMethod | '' = '';
   /** the spelling of each method name that Instagram accepted in this sign in (default: the method name itself) */
   private challengeNames: Partial<Record<TwoFactorMethod, string>> = {};
+  /** the number of the SMS as the code screen shows it ("+***********47"), sent back with "send code" */
+  private maskedContactPoint = '';
   // per-instance overrides (LoginService.setDeviceParams); without them the module-wide deviceConfig applies
   private userAgentOverride?: string;
   private bloksVersionOverride?: string;
@@ -108,6 +110,7 @@ export class BloksLoginService {
   reset(): void {
     this.bloks2FAContext = '';
     this.challengeNames = {};
+    this.maskedContactPoint = '';
     this.bloks2FAScreenID = '';
     this.twoFactorMethod = '';
   }
@@ -243,6 +246,7 @@ export class BloksLoginService {
         const sendAction = actions.find(a => a.endsWith('.send_code.async'));
         // the names of the parameters the screen gives to that action (for the diagnosis log)
         params = identifiersNear(shownStr, 'send_code');
+        this.maskedContactPoint = extractMaskedContactPoint(shownStr) || phoneHint;
         if (sendAction) {
           try {
             let sent = await this.callSendCode(sendAction, challenge);
@@ -491,16 +495,21 @@ export class BloksLoginService {
   private callSendCode(name: string, challenge: string): Promise<BloksResponse> {
     return this.bloksRequest(`bloks/apps/${name}/`, {
       client_input_params: {
-        device_id: this.androidDeviceId,
         machine_id: uuidv4(),
-        family_device_id: this.phoneId,
+        device_id: this.androidDeviceId,
         cloud_trust_token: null,
+        block_store_machine_id: '',
+        should_trust_device: false,
+        family_device_id: this.phoneId,
+        auth_secure_device_id: '',
         network_bssid: null,
       },
       server_params: {
         two_step_verification_context: this.bloks2FAContext,
         flow_source: 'two_factor_login',
         challenge,
+        masked_cp: this.maskedContactPoint,
+        spectra_reg_login_data: null,
         device_id: this.androidDeviceId,
         family_device_id: this.phoneId,
         INTERNAL_INFRA_screen_id: this.bloks2FAScreenID,

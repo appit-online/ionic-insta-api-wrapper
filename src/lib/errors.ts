@@ -133,6 +133,21 @@ export function identifiersNear(raw: string, needle: string, radius = 1500): str
   return [...new Set(tokens.filter(t => t.includes('_')))].slice(0, 40);
 }
 
+/**
+ * The masked contact point ("masked_cp", e.g. "+***********47") a code screen names for the number the SMS goes to; the explicit
+ * "send code" action needs it back. '' when the answer has none.
+ */
+export function extractMaskedContactPoint(raw: string): string {
+  const text = String(raw || '').replace(/\\"/g, '"');
+  const named = /masked_cp"?\s*[:,]\s*"([^"]{3,40})"/i.exec(text);
+  if (named) {
+    return named[1];
+  }
+  const shape = /\+?\*{4,}\d{2,4}/.exec(text);
+
+  return shape ? shape[0] : '';
+}
+
 /** the checkpoint / challenge url inside a response, if any (only instagram.com or facebook.com, https) */
 export function extractCheckpointUrl(raw: string): string {
   const text = String(raw || '').replace(/\\\//g, '/');
