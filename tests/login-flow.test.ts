@@ -138,6 +138,7 @@ describe('2FA', () => {
 
     expect(count('two_step_verification.enter_sms_code/')).toBe(1);
     expect(picked.phoneHint).toContain('12');
+    expect(picked.screenStatus).toBe(200);
     expect(picked.actions).toContain('com.bloks.www.two_step_verification.enter_sms_code');
   });
 

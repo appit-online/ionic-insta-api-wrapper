@@ -155,7 +155,7 @@ export class BloksLoginService {
    * Chooses where the code comes from. 'sms' makes Instagram send a text message now.
    * Call after login() returned twoFactorRequired; verify2FA() then uses the chosen method.
    */
-  async selectTwoFactorMethod(method: TwoFactorMethod): Promise<{ method: TwoFactorMethod; phoneHint: string; approvalHint: boolean; hint: string; actions: string[]; markers: string[] }> {
+  async selectTwoFactorMethod(method: TwoFactorMethod): Promise<{ method: TwoFactorMethod; phoneHint: string; approvalHint: boolean; hint: string; actions: string[]; markers: string[]; screenStatus?: number }> {
     this.requireContext();
 
     const ep = await this.callEntrypoint();
@@ -185,23 +185,26 @@ export class BloksLoginService {
 
     // The picker answer only points to the screen "enter the code" (…enter_sms_code); like the app, open it: the text message is sent
     // when that screen is requested. A failure here is not fatal, the code step still works (the user can ask again).
+    let screenStatus: number | undefined;
     const screen = method === 'sms' ? actions.find(a => a.endsWith('.enter_sms_code')) : undefined;
     if (screen) {
       try {
         const shown = await this.callScreen(screen);
+        screenStatus = shown.status;
         const shownStr = JSON.stringify(shown.body);
         this.adoptContext(shownStr);
         phoneHint = phoneHint || extractPhoneHint(shownStr);
         hint = [hint, describeResponse(shownStr)].filter(Boolean).join(' | ');
         actions = [...new Set([...actions, ...bloksActionNames(shownStr)])].slice(0, 12);
-      } catch (_) {
+      } catch (e) {
+        screenStatus = Number((e as { status?: number })?.status) || -1;
         hint = [hint, 'the code screen could not be opened'].filter(Boolean).join(' | ');
       }
     }
 
     const markers = [...new Set([...twoFactorMarkers(epStr), ...twoFactorMarkers(navStr)])].slice(0, 24);
 
-    return { method, phoneHint, approvalHint, hint, actions, markers };
+    return { method, phoneHint, approvalHint, hint, actions, markers, ...(screenStatus !== undefined ? { screenStatus } : {}) };
   }
 
   /** asks for a new SMS code (authenticator and backup codes cannot be re-sent) */
