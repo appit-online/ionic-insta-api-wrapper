@@ -126,7 +126,7 @@ describe('2FA', () => {
     const { svc } = await startTwoFactor();
     const picked = await svc.selectTwoFactorMethod('sms');
 
-    expect(picked).toEqual({ method: 'sms', phoneHint: expect.stringContaining('12'), approvalHint: false, hint: expect.any(String), actions: expect.any(Array), markers: expect.any(Array), challenge: 'sms' });
+    expect(picked).toEqual({ method: 'sms', phoneHint: expect.stringContaining('12'), approvalHint: false, hint: expect.any(String), actions: expect.any(Array), challenge: 'sms' });
     expect(count(PICK)).toBe(1);
   });
 
@@ -152,6 +152,18 @@ describe('2FA', () => {
     expect(count('two_step_verification.send_code.async/')).toBe(1);
     expect(picked.sendStatus).toBe(200);
     expect(picked.phoneHint).toContain('12');
+  });
+
+  it('diagnosis: a send-code call Instagram rejects with a field error reports the parameter names of that action', async () => {
+    const { svc } = await startTwoFactor();
+    const field = { data: { layout: 'payload returned is null. a server error fieldexception occured' }, status: 404 };
+    mockRoutes[PICK] = [{ data: { layout: `"com.bloks.www.two_step_verification.enter_sms_code" "two_step_verification_context":"${ctx}"${pad}` } }];
+    mockRoutes['two_step_verification.enter_sms_code/'] = [{ data: { layout: `"com.bloks.www.two_step_verification.send_code.async" "server_params":{"masked_cp":"+***********47","spectra_reg_login_data":null} "two_step_verification_context":"${ctx}"${pad}` } }];
+    mockRoutes['two_step_verification.send_code.async/'] = [field, field];
+    const picked = await svc.selectTwoFactorMethod('sms');
+
+    expect(picked.sendStatus).toBe(404);
+    expect(picked.params).toEqual(expect.arrayContaining(['masked_cp', 'spectra_reg_login_data']));
   });
 
   it('SMS: an error answer of the code screen does not break the method choice, other methods never open it', async () => {

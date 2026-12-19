@@ -22,14 +22,17 @@ export class InstaLoginError extends Error {
   readonly status?: number;
   /** short, redacted description of an answer nothing recognised (UI sentences only, no digits, no tokens); '' when none */
   readonly hint: string;
+  /** names of the parameters a screen gives to the failing action (see identifiersNear), for the diagnosis log; [] when none */
+  readonly params: string[];
 
-  constructor(code: InstaLoginErrorCode, message?: string, extra: { checkpointUrl?: string; status?: number; hint?: string } = {}) {
+  constructor(code: InstaLoginErrorCode, message?: string, extra: { checkpointUrl?: string; status?: number; hint?: string; params?: string[] } = {}) {
     super(message || `ig: ${code}`);
     this.name = 'InstaLoginError';
     this.code = code;
     this.checkpointUrl = extra.checkpointUrl;
     this.status = extra.status;
     this.hint = extra.hint ?? '';
+    this.params = extra.params ?? [];
     // ES2018 target: keep instanceof working for subclasses of Error
     Object.setPrototypeOf(this, InstaLoginError.prototype);
   }
@@ -103,22 +106,10 @@ export function bloksActionNames(raw: string): string[] {
   return [...new Set(names.map(n => n.toLowerCase().replace(/\.+$/, '')))].slice(0, 12);
 }
 
-const MARKER_WORDS = ['sms', 'totp', 'authent', 'whatsapp', 'backup', 'recover', 'otp', 'tfa', 'method', 'challenge', 'code'];
-
 /**
- * Identifier-like words of an answer that point to verification methods (sms, totp, authenticator, backup ...): lower-case letters,
- * digits and "_" only, at most 24. They show the names Instagram really uses for the methods, for the diagnosis log.
- */
-export function twoFactorMarkers(raw: string): string[] {
-  const tokens = String(raw || '').toLowerCase().match(/[a-z][a-z0-9_]{2,40}/g) ?? [];
-
-  return [...new Set(tokens.filter(t => MARKER_WORDS.some(w => t.includes(w))))].slice(0, 24);
-}
-
-/**
- * Identifier-like words (lower-case letters, digits, "_") within `radius` characters around the first mention of `needle`: the names
- * of the parameters an action of a Bloks screen expects, for the diagnosis log. No free text, no values (digits-only and long
- * tokens are dropped), at most 40.
+ * Names of the parameters a Bloks screen hands to an action: snake_case words within `radius` characters around the first
+ * mention of `needle`. No values and no random-looking tokens (words with digits or very long parts are dropped), at most 30.
+ * They show what a rejected call (FieldException) is missing: compare them with what the call sends.
  */
 export function identifiersNear(raw: string, needle: string, radius = 1500): string[] {
   const text = String(raw || '');
@@ -128,9 +119,10 @@ export function identifiersNear(raw: string, needle: string, radius = 1500): str
   }
 
   const window = text.slice(Math.max(0, at - radius), at + radius).toLowerCase();
-  const tokens = window.match(/[a-z][a-z0-9_]{2,40}/g) ?? [];
+  const tokens = window.match(/[a-z][a-z0-9_]{2,60}/g) ?? [];
+  const readable = (t: string) => t.includes('_') && !/\d/.test(t) && t.split('_').every(part => part.length > 0 && part.length <= 14);
 
-  return [...new Set(tokens.filter(t => t.includes('_')))].slice(0, 40);
+  return [...new Set(tokens.filter(readable))].slice(0, 30);
 }
 
 /**

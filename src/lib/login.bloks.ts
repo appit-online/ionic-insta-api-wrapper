@@ -14,7 +14,7 @@ import { v4 as uuidv4 } from 'uuid';
 import * as forge from 'node-forge';
 import { HTTP } from '@awesome-cordova-plugins/http/ngx';
 import { DEFAULT_DEVICE_CONFIG, DeviceParams, deviceConfig, mergeDeviceParams } from '../device.config';
-import { bloksActionNames, classifyLoginResponse, describeResponse, extractCheckpointUrl, extractMaskedContactPoint, identifiersNear, InstaLoginError, twoFactorMarkers } from './errors';
+import { bloksActionNames, classifyLoginResponse, describeResponse, extractCheckpointUrl, extractMaskedContactPoint, identifiersNear, InstaLoginError } from './errors';
 
 export type TwoFactorMethod = 'sms' | 'totp' | 'backup_code';
 
@@ -42,8 +42,6 @@ export interface BloksLoginResult {
   twoFactorMethods?: TwoFactorMethod[];
   /** 2FA only: where an SMS code goes, as far as Instagram shows it (e.g. "** *** **12") */
   phoneHint?: string;
-  /** 2FA only, for the diagnosis log: identifier-like words of the answer that point to verification methods */
-  markers?: string[];
 }
 
 export interface BloksResponse {
@@ -67,6 +65,8 @@ export class BloksLoginService {
   private challengeNames: Partial<Record<TwoFactorMethod, string>> = {};
   /** the number of the SMS as the code screen shows it ("+***********47"), sent back with "send code" */
   private maskedContactPoint = '';
+  /** the last screens' answers of this sign in: the parameter names of a rejected action are read from them (diagnosis) */
+  private screenSources: string[] = [];
   // per-instance overrides (LoginService.setDeviceParams); without them the module-wide deviceConfig applies
   private userAgentOverride?: string;
   private bloksVersionOverride?: string;
@@ -111,6 +111,7 @@ export class BloksLoginService {
     this.bloks2FAContext = '';
     this.challengeNames = {};
     this.maskedContactPoint = '';
+    this.screenSources = [];
     this.bloks2FAScreenID = '';
     this.twoFactorMethod = '';
   }
@@ -158,7 +159,7 @@ export class BloksLoginService {
       this.bloks2FAContext  = twoFACtx;
       this.bloks2FAScreenID = bloksExtractScreenID(rawStr);
       const methods = detectTwoFactorMethods(rawStr);
-      return { twoFactorRequired: true, twoFactorMethods: methods, phoneHint: extractPhoneHint(rawStr), markers: twoFactorMarkers(rawStr) };
+      return { twoFactorRequired: true, twoFactorMethods: methods, phoneHint: extractPhoneHint(rawStr) };
     }
 
     const session = bloksExtractSession(rawStr, resp.headers);
@@ -173,27 +174,18 @@ export class BloksLoginService {
    * Chooses where the code comes from. 'sms' makes Instagram send a text message now.
    * Call after login() returned twoFactorRequired; verify2FA() then uses the chosen method.
    */
-  async selectTwoFactorMethod(method: TwoFactorMethod): Promise<{ method: TwoFactorMethod; phoneHint: string; approvalHint: boolean; hint: string; actions: string[]; markers: string[]; screenStatus?: number; sendStatus?: number; challenge: string; params?: string[] }> {
+  async selectTwoFactorMethod(method: TwoFactorMethod): Promise<{ method: TwoFactorMethod; phoneHint: string; approvalHint: boolean; hint: string; actions: string[]; screenStatus?: number; sendStatus?: number; challenge: string; params?: string[] }> {
     this.requireContext();
 
     const ep = await this.callEntrypoint();
     const epStr = JSON.stringify(ep.body);
+    this.screenSources = [epStr];
     this.adoptContext(epStr);
 
     // Instagram may also ask to approve the login on a device that is already signed in; the app shows a hint then
     const approvalHint = bloksDetectAirwave(epStr);
     if (approvalHint) {
       await this.callMethodPicker();
-    }
-
-    // Diagnosis for the other methods: the picker screen names the methods Instagram offers (identifiers only, see markers)
-    let pickerStr = '';
-    if (method !== 'sms' && !approvalHint) {
-      try {
-        pickerStr = JSON.stringify((await this.callMethodPicker()).body);
-      } catch (_) {
-        pickerStr = '';
-      }
     }
 
     let nav = await this.callMethodPickerNavigation(method);
@@ -211,7 +203,12 @@ export class BloksLoginService {
       challenge = method;
     }
     this.challengeNames[method] = challenge;
+    this.screenSources.push(navStr);
     this.adoptContext(navStr);
+    const diagnosed: string[] = [];
+    if (isFieldError(navStr, nav.status)) {
+      diagnosed.push(...this.paramNames('method_picker.navigation'));
+    }
 
     const failure = classifyLoginResponse(navStr, nav.status, 'twoFactor');
     if (failure && failure !== 'two_factor_invalid_code') {
@@ -229,13 +226,13 @@ export class BloksLoginService {
     let screenStatus: number | undefined;
     let sendStatus: number | undefined;
     let sendChallenge = '';
-    let params: string[] | undefined;
     const screen = method === 'sms' ? actions.find(a => a.endsWith('.enter_sms_code')) : undefined;
     if (screen) {
       try {
         const shown = await this.callScreen(screen);
         screenStatus = shown.status;
         const shownStr = JSON.stringify(shown.body);
+        this.screenSources.push(shownStr);
         this.adoptContext(shownStr);
         phoneHint = phoneHint || extractPhoneHint(shownStr);
         hint = [hint, describeResponse(shownStr)].filter(Boolean).join(' | ');
@@ -244,9 +241,9 @@ export class BloksLoginService {
         // The code screen offers the explicit "send code" action (like the web page, where choosing the method and sending are two
         // steps): without it Instagram answers "ok" and sends nothing.
         const sendAction = actions.find(a => a.endsWith('.send_code.async'));
-        // the names of the parameters the screen gives to that action (for the diagnosis log)
-        params = identifiersNear(shownStr, 'send_code');
         this.maskedContactPoint = extractMaskedContactPoint(shownStr) || phoneHint;
+        // the wizard shows where the code goes: the masked number of the code screen when the picker answer had none
+        phoneHint = phoneHint || this.maskedContactPoint;
         if (sendAction) {
           try {
             let sent = await this.callSendCode(sendAction, challenge);
@@ -260,6 +257,9 @@ export class BloksLoginService {
               sendChallenge = name;
             }
             sendStatus = sent.status;
+            if (isFieldError(sentStr, sent.status)) {
+              diagnosed.push(...this.paramNames('send_code'));
+            }
             this.adoptContext(sentStr);
             phoneHint = phoneHint || extractPhoneHint(sentStr);
             hint = [hint, describeResponse(sentStr)].filter(Boolean).join(' | ');
@@ -273,9 +273,7 @@ export class BloksLoginService {
       }
     }
 
-    const markers = [...new Set([...twoFactorMarkers(epStr), ...twoFactorMarkers(pickerStr), ...twoFactorMarkers(navStr)])].slice(0, 24);
-
-    return { method, phoneHint, approvalHint, hint, actions, markers, ...(screenStatus !== undefined ? { screenStatus } : {}), ...(sendStatus !== undefined ? { sendStatus } : {}), challenge: [challenge, sendChallenge].filter(Boolean).join(' '), ...(params?.length ? { params } : {}) };
+    return { method, phoneHint, approvalHint, hint, actions, ...(screenStatus !== undefined ? { screenStatus } : {}), ...(sendStatus !== undefined ? { sendStatus } : {}), challenge: [challenge, sendChallenge].filter(Boolean).join(' '), ...(diagnosed.length ? { params: [...new Set(diagnosed)].slice(0, 30) } : {}) };
   }
 
   /** asks for a new SMS code (authenticator and backup codes cannot be re-sent) */
@@ -322,7 +320,7 @@ export class BloksLoginService {
       if (classifyLoginResponse(rStr, r.status, 'twoFactor')) throw this.errorFrom(rStr, r.status, 'twoFactor');
     }
 
-    throw new InstaLoginError('unknown', 'ig: the code could not be verified', { status: status || undefined, hint: describeResponse(rawAnswer) });
+    throw new InstaLoginError('unknown', 'ig: the code could not be verified', { status: status || undefined, hint: describeResponse(rawAnswer), params: isFieldError(rawAnswer, status) ? this.paramNames('verify_code') : [] });
   }
 
   // The flow of the first version (direct verify, entrypoint, authenticator), for responses nothing above recognised.
@@ -515,6 +513,10 @@ export class BloksLoginService {
         INTERNAL_INFRA_screen_id: this.bloks2FAScreenID,
       },
     }, `IgApi: bloks/async_action/${name}/`);
+  }
+
+  private paramNames(action: string): string[] {
+    return identifiersNear(this.screenSources.join(' '), action);
   }
 
   private challengeOf(method: TwoFactorMethod): string {

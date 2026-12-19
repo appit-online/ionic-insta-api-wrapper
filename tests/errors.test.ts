@@ -1,4 +1,4 @@
-import { extractMaskedContactPoint, identifiersNear, twoFactorMarkers, bloksActionNames, describeResponse, classifyLoginResponse, extractCheckpointUrl, InstaLoginError } from '../src/lib/errors';
+import { extractMaskedContactPoint, identifiersNear, bloksActionNames, describeResponse, classifyLoginResponse, extractCheckpointUrl, InstaLoginError } from '../src/lib/errors';
 
 describe('classifyLoginResponse', () => {
   it('knows a wrong password', () => {
@@ -85,25 +85,6 @@ describe('bloksActionNames (diagnosis of the next call)', () => {
 });
 
 
-describe('twoFactorMarkers (names Instagram uses for the verification methods)', () => {
-  it('lists identifier-like method words once, lower-case, no free text', () => {
-    const raw = '{"a":"TOTP_AUTH_APP","b":"sms_code","c":"backup_codes","d":"sms_code","e":"Hello world 123456","f":"layout"}';
-    expect(twoFactorMarkers(raw)).toEqual(['totp_auth_app', 'sms_code', 'backup_codes']);
-    expect(twoFactorMarkers('')).toEqual([]);
-  });
-});
-
-
-describe('identifiersNear (parameter names around an action)', () => {
-  it('returns snake_case words near the needle, once, no values', () => {
-    const raw = '{"x":"unrelated_far_word"' + ' '.repeat(2000) + '"send_code.async","server_params":{"masked_contact_point":"+49123","two_step_verification_context":"abc"}}';
-    const found = identifiersNear(raw, 'send_code', 400);
-
-    expect(found).toEqual(expect.arrayContaining(['server_params', 'masked_contact_point', 'two_step_verification_context']));
-    expect(found).not.toContain('unrelated_far_word');
-    expect(identifiersNear(raw, 'nothing_like_this')).toEqual([]);
-  });
-});
 
 
 describe('extractMaskedContactPoint (the number the SMS goes to, as Instagram shows it)', () => {
@@ -112,5 +93,18 @@ describe('extractMaskedContactPoint (the number the SMS goes to, as Instagram sh
     expect(extractMaskedContactPoint('{"a":"{\\"masked_cp\\":\\"+***********47\\"}"}')).toBe('+***********47');
     expect(extractMaskedContactPoint('sent to +*********12 now')).toBe('+*********12');
     expect(extractMaskedContactPoint('nothing here')).toBe('');
+  });
+});
+
+
+describe('identifiersNear (parameter names a screen gives to an action)', () => {
+  it('keeps readable snake_case names near the needle, drops values, random tokens and far words', () => {
+    const raw = '{"far_away_word":1}' + ' '.repeat(3000) + '"send_code","server_params":{"masked_cp":"+49123","spectra_reg_login_data":null,"qz9_abcdef_x1":"v","two_step_verification_context":"abc"}';
+    const found = identifiersNear(raw, 'send_code', 500);
+
+    expect(found).toEqual(expect.arrayContaining(['server_params', 'masked_cp', 'spectra_reg_login_data', 'two_step_verification_context']));
+    expect(found).not.toContain('far_away_word');
+    expect(found.some(f => /\d/.test(f))).toBe(false);
+    expect(identifiersNear(raw, 'not_present')).toEqual([]);
   });
 });
