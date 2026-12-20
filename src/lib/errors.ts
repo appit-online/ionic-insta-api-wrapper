@@ -8,6 +8,7 @@ export type InstaLoginErrorCode =
   | 'bad_password'
   | 'invalid_username'
   | 'checkpoint'
+  | 'captcha'
   | 'locked'
   | 'rate_limited'
   | 'two_factor_invalid_code'
@@ -46,6 +47,7 @@ export class InstaLoginError extends Error {
 
 const RATE = ['rate_limit', 'rate limit', 'try again later', 'wait a few minutes', 'too many', 'throttl'];
 const LOCKED = ['account_disabled', 'disabled_account', 'has been disabled', 'has been suspended', 'account_suspended', 'account_locked', 'user_banned'];
+const CAPTCHA = ['recaptcha'];
 const CHECKPOINT = ['checkpoint_required', 'challenge_required', 'checkpoint_url', 'suspicious_login', 'unusual_login', 'confirm_it_was_you', 'was this you', 'ig_challenge'];
 const BAD_PASSWORD = ['incorrect_password', 'password_incorrect', 'bad_password', 'invalid_password', 'wrong_password', 'password you entered is incorrect', 'password was incorrect'];
 const BAD_USER = ['invalid_user', 'user_not_found', 'invalid_username', "can't find an account", 'cannot_find_account'];
@@ -63,6 +65,8 @@ export function classifyLoginResponse(raw: string, status = 0, phase: 'login' | 
 
   if (status === 429 || has(text, RATE)) return 'rate_limited';
   if (has(text, LOCKED)) return 'locked';
+  // a captcha belongs to this very sign in attempt (device and session of the app): solving it in a browser does not help
+  if (has(text, CAPTCHA)) return 'captcha';
   if (has(text, CHECKPOINT)) return 'checkpoint';
   if (phase === 'twoFactor') {
     if (has(text, EXPIRED)) return 'two_factor_expired';
@@ -217,8 +221,11 @@ export function extractMaskedContactPoint(raw: string): string {
 
 /** the checkpoint / challenge url inside a response, if any (only instagram.com or facebook.com, https) */
 export function extractCheckpointUrl(raw: string): string {
-  const text = String(raw || '').replace(/\\\//g, '/');
-  const match = /https:\/\/[a-z0-9.-]*(?:instagram|facebook)\.com\/[^"\\\s]*(?:challenge|checkpoint)[^"\\\s]*/i.exec(text);
+  // Bloks answers nest strings: slashes and "%"/"&" arrive as \/ , \u0025 , \u0026 on several levels. Decode the unicode escapes, then drop the backslashes.
+  const text = String(raw || '')
+    .replace(/\\+u([0-9a-fA-F]{4})/g, (_m, hex: string) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/\\+/g, '');
+  const match = /https:\/\/[a-z0-9.-]*(?:instagram|facebook)\.com\/[^"\s'`)]*(?:challenge|checkpoint|recaptcha)[^"\s'`)]*/i.exec(text);
 
   return match ? match[0] : '';
 }

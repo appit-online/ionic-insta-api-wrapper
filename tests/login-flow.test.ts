@@ -115,6 +115,7 @@ describe('accounts-center verification (ap.two_step_verification)', () => {
     const r = await service().login('mia', 'pw');
 
     expect(r.twoFactorRequired).toBe(true);
+    expect(r.flow).toBe('accountsCenter');
     expect(count(AP)).toBe(1);
   });
 
@@ -125,6 +126,20 @@ describe('accounts-center verification (ap.two_step_verification)', () => {
     expect(e.code).toBe('unknown');
     expect(e.actions).toContain('com.bloks.www.ap.two_step_verification.screen_x');
     expect(e.params).toContain('ap_followed');
+  });
+});
+
+describe('captcha of the accounts center', () => {
+  const AP = 'ap.two_step_verification.entrypoint_async';
+  const apToken = 'Z'.repeat(80);
+  const captcha = { layout: '"com.bloks.www.ap.two_step_verification.entrypoint_async" (fy2 \\"https:\\\\/\\\\/www.instagram.com\\\\/auth_platform\\\\/recaptcha\\\\/?apc=AbC\\\\u00257Capas&b=2\\")' };
+
+  it('the answer of the entry point is the error "captcha" and carries the page to open', async () => {
+    setup({ [LOGIN]: [{ data: { layout: `"com.bloks.www.${AP}" "server_params":{"context_data":"${apToken}"}` } }], [AP]: [{ data: captcha }] });
+    const e = await fails(service().login('mia', 'pw'));
+
+    expect(e.code).toBe('captcha');
+    expect(e.checkpointUrl).toBe('https://www.instagram.com/auth_platform/recaptcha/?apc=AbC%7Capas&b=2');
   });
 });
 
@@ -154,6 +169,7 @@ describe('2FA', () => {
     expect(r.twoFactorRequired).toBe(true);
     expect(r.twoFactorMethods).toEqual(expect.arrayContaining(['sms', 'totp', 'backup_code']));
     expect(r.phoneHint).toContain('12');
+    expect(r.flow).toBe('classic');
     expect(r.authorization).toBeUndefined();
   });
 

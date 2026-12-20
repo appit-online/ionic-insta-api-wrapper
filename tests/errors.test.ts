@@ -165,3 +165,18 @@ describe('screenTexts (readable sentences of a screen)', () => {
     expect(screenTexts('')).toEqual([]);
   });
 });
+
+
+describe('captcha answers (accounts center)', () => {
+  const answer = '{"x":"(fy2 \\\\\\"https:\\\\\\/\\\\\\/www.instagram.com\\\\\\/auth_platform\\\\\\/recaptcha\\\\\\/?apc=AbC123\\\\\\u00257Capas&b=2&c=3\\\\\\")"}';
+
+  it('is classified as a captcha (not a checkpoint: it belongs to this sign in attempt of the app)', () => {
+    expect(classifyLoginResponse(answer, 200, 'login')).toBe('captcha');
+  });
+
+  it('gives the decoded address (unicode escapes and any number of backslashes), instagram or facebook https only', () => {
+    expect(extractCheckpointUrl(answer)).toBe('https://www.instagram.com/auth_platform/recaptcha/?apc=AbC123%7Capas&b=2&c=3');
+    expect(extractCheckpointUrl('"https://evil.example/recaptcha/?x=1"')).toBe('');
+    expect(extractCheckpointUrl('http://www.instagram.com/auth_platform/recaptcha/')).toBe('');
+  });
+});

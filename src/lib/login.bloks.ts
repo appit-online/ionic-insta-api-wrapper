@@ -18,6 +18,15 @@ import { bloksActionNames, bloksScreenNames, classifyLoginResponse, describeResp
 
 export type TwoFactorMethod = 'sms' | 'totp' | 'backup_code';
 
+/**
+ * The ways Instagram sends an account through the sign-in verification. Each has its own reading of the answer; a new one is added
+ * here, in `login()` (which way is it?) and in its own method, the classic one stays untouched.
+ *  - classic: the answer carries `two_step_verification_context` (SMS, authenticator app, backup code)
+ *  - accountsCenter: the answer names `ap.two_step_verification.entrypoint_async` with `context_data`; the entry point is followed and
+ *    leads to the classic context
+ */
+export type LoginFlow = 'classic' | 'accountsCenter';
+
 /** Spellings of the method name Instagram may expect, tried in order; the first one without a server field error is kept. */
 export const CHALLENGE_NAMES: Record<TwoFactorMethod, string[]> = {
   sms: ['sms', 'SMS'],
@@ -42,6 +51,8 @@ export interface BloksLoginResult {
   twoFactorMethods?: TwoFactorMethod[];
   /** 2FA only: where an SMS code goes, as far as Instagram shows it (e.g. "** *** **12") */
   phoneHint?: string;
+  /** 2FA only: which way Instagram sent this account through the verification (for the diagnosis log) */
+  flow?: LoginFlow;
 }
 
 export interface BloksResponse {
@@ -159,7 +170,7 @@ export class BloksLoginService {
       this.bloks2FAContext  = twoFACtx;
       this.bloks2FAScreenID = bloksExtractScreenID(rawStr);
       const methods = detectTwoFactorMethods(rawStr);
-      return { twoFactorRequired: true, twoFactorMethods: methods, phoneHint: extractPhoneHint(rawStr) };
+      return { twoFactorRequired: true, twoFactorMethods: methods, phoneHint: extractPhoneHint(rawStr), flow: 'classic' };
     }
 
     // Some accounts are sent through the accounts-center variant of the verification ("ap.two_step_verification.entrypoint_async")
@@ -195,7 +206,7 @@ export class BloksLoginService {
       this.bloks2FAContext = ctx;
       this.bloks2FAScreenID = bloksExtractScreenID(raw);
 
-      return { twoFactorRequired: true, twoFactorMethods: detectTwoFactorMethods(raw), phoneHint: extractPhoneHint(raw) };
+      return { twoFactorRequired: true, twoFactorMethods: detectTwoFactorMethods(raw), phoneHint: extractPhoneHint(raw), flow: 'accountsCenter' };
     }
 
     // still unknown: the error carries the readable description, screen names and parameter names of THIS answer (diagnosis)
@@ -483,7 +494,7 @@ export class BloksLoginService {
 
   private errorFrom(rawStr: string, status: number, phase: 'login' | 'twoFactor', marks: string[] = []): InstaLoginError {
     const code = classifyLoginResponse(rawStr, status, phase) || 'unknown';
-    const url = code === 'checkpoint' ? extractCheckpointUrl(rawStr) : '';
+    const url = code === 'checkpoint' || code === 'captcha' ? extractCheckpointUrl(rawStr) : '';
 
     // an answer nothing recognised: keep a redacted description for the diagnosis log (readable sentences and screen names only)
     const diagnosis = code === 'unknown'
