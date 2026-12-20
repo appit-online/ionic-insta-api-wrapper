@@ -3,6 +3,7 @@ jest.mock('@awesome-cordova-plugins/http/ngx', () => ({ HTTP: class {} }));
 import {
   bloksExtract2FAContext,
   bloksExtractSession,
+  analyzeApContext,
   bloksExtractApContext,
   detectTwoFactorMethods,
   extractPhoneHint,
@@ -130,5 +131,44 @@ describe('bloksExtractApContext with a very long context (as in the browser capt
     expect(token.length).toBeGreaterThan(1200);
     expect(bloksExtractApContext(script)).toBe(token);
     expect(bloksExtractApContext(JSON.stringify({ a: JSON.stringify({ b: script }) }))).toBe(token);
+  });
+});
+
+
+describe('bloksExtractApContext with the real structure of an accounts-center answer', () => {
+  const token = 'AWS_' + 'yIAF-wTf_p'.repeat(150);
+  // taken from a diagnosis log: the context ends with "|apas"; apostrophes arrive with a backslash in front (single level)
+  const script = [
+    "(fgx (e25 0) (e25 1) 'handle_async_action_result_end' (fom 13747)) (fgu (e25 0) (e25 1) 3 (fom 13704)))) (dkc (e25 10) (e25 11) (e25 8))) 40",
+    "(esn (e24 (e25 0)) (dkc (e25 6))) 38 (e25 5)) (e25 9)))) 36707139 (eud 49479930000001) '" + token + "'",
+    "(f4i (dkc 'context_data' 'device_id' 'machine_id') (dkc '" + token + "|apas' 'android-0011223344556677' 'abcd-ef-gh'))",
+    "(f4i (dkc 'family_device_id' 'auth_secure_device_id') (dkc (fxl) '')) 'current-screen' (f6m 6) com.bloks.www.ap.two_step_verification.entrypoint_async",
+  ].join(' ');
+
+  it('reads the context including the "|apas" suffix with escaped apostrophes (single backslash level)', () => {
+    const escaped = script.replace(/'/g, "\\'");
+    expect(bloksExtractApContext(escaped)).toBe(token + '|apas');
+  });
+
+  it('reads it as plain text and inside JSON strings of different depth', () => {
+    expect(bloksExtractApContext(script)).toBe(token + '|apas');
+    expect(bloksExtractApContext(JSON.stringify({ a: script }))).toBe(token + '|apas');
+    expect(bloksExtractApContext(JSON.stringify({ a: JSON.stringify({ b: script }) }))).toBe(token + '|apas');
+  });
+});
+
+
+describe('analyzeApContext marks say where reading failed', () => {
+  const lead = "ap.two_step_verification.entrypoint_async";
+  const token = 'Zq'.repeat(40);
+
+  it('names the step that failed', () => {
+    expect(analyzeApContext('nothing').marks).toEqual(['ap_no_entry']);
+    expect(analyzeApContext(`${lead} (dkc 'other' 'keys')`).marks).toEqual(['ap_no_key_list']);
+    expect(analyzeApContext(`${lead} (f4i (dkc 'context_data') (e25 1))`).marks).toContain('ap_no_value_list');
+    expect(analyzeApContext(`${lead} (f4i (dkc 'context_data') (dkc (ls.get 'x')))`).marks).toContain('ap_value_not_string');
+    expect(analyzeApContext(`${lead} (f4i (dkc 'context_data') (dkc 'tiny'))`).marks).toContain('ap_value_short');
+    expect(analyzeApContext(`${lead} (f4i (dkc 'context_data') (dkc '${token} with space'))`).marks).toContain('ap_value_space');
+    expect(analyzeApContext(`${lead} (f4i (dkc 'context_data') (dkc '${token}'))`)).toEqual({ context: token, marks: [] });
   });
 });

@@ -173,7 +173,7 @@ export class BloksLoginService {
     if (!session) {
       // the answer names the accounts-center entry point but its context could not be read: say so in the diagnosis
       const apMentioned = rawStr.includes('ap.two_step_verification.entrypoint_async');
-      throw this.errorFrom(rawStr, resp.status, 'login', apMentioned ? ['ap_context_not_found'] : []);
+      throw this.errorFrom(rawStr, resp.status, 'login', apMentioned ? ['ap_context_not_found', ...analyzeApContext(rawStr).marks] : []);
     }
 
     return session;
@@ -748,21 +748,30 @@ export function bloksExtract2FAContext(rawStr: string): string {
  * "ap.two_step_verification.entrypoint_async". '' when the answer is not of that kind.
  */
 export function bloksExtractApContext(rawStr: string): string {
+  return analyzeApContext(rawStr).context;
+}
+
+/**
+ * Same reading as bloksExtractApContext, plus marks that say WHERE it failed (for the diagnosis log of an answer in an unknown
+ * shape): ap_no_entry, ap_no_key_list, ap_no_value_list, ap_value_not_string, ap_value_short, ap_value_space, ap_fallback_failed.
+ */
+export function analyzeApContext(rawStr: string): { context: string; marks: string[] } {
   // Bloks answers nest JSON in strings, sometimes several levels deep: drop every backslash so quotes are plain quotes
   const text = String(rawStr || '').replace(/\\/g, '');
   if (!text.includes('ap.two_step_verification.entrypoint_async')) {
-    return '';
+    return { context: '', marks: ['ap_no_entry'] };
   }
 
   // (1) as a JSON member or a pair in a list: "context_data":"…" / "context_data","…"
   const member = /context_data"\s*[:,]\s*"([^"\s]{30,})"/.exec(text);
   if (member) {
-    return member[1];
+    return { context: member[1], marks: [] };
   }
 
   // (2) Bloks script: a dict is built from a list of keys and a list of values in the same order, e.g.
   //     (f4i (dkc 'context_data' 'device_id' 'machine_id') (dkc '<context>' '<device>' '<machine>'))
   //     The value list may hold other expressions between the strings, so it is read element by element.
+  const marks = new Set<string>();
   const keyList = /\(dkc\s+((?:'[^']*'\s*)+)\)/g;
   let found: RegExpExecArray | null;
   while ((found = keyList.exec(text)) !== null) {
@@ -774,21 +783,30 @@ export function bloksExtractApContext(rawStr: string): string {
 
     const rest = text.slice(found.index + found[0].length);
     const values = rest.match(/^\s*\(dkc\s+([\s\S]*)/);
-    if (values) {
+    if (!values) {
+      marks.add('ap_no_value_list');
+    } else {
       const element = bloksScriptElement(values[1], at);
-      if (element.length >= 30 && !/\s/.test(element)) {
-        return element;
+      if (!element) {
+        marks.add('ap_value_not_string');
+      } else if (element.length < 30) {
+        marks.add('ap_value_short');
+      } else if (/\s/.test(element)) {
+        marks.add('ap_value_space');
+      } else {
+        return { context: element, marks: [] };
       }
     }
 
     // (3) fallback: the first long quoted string right behind the key list is the context
-    const near = /'([^'\s]{30,})'/.exec(rest.slice(0, 600));
+    const near = /'([^'\s]{30,})'/.exec(rest.slice(0, 4000));
     if (near) {
-      return near[1];
+      return { context: near[1], marks: [] };
     }
+    marks.add('ap_fallback_failed');
   }
 
-  return '';
+  return { context: '', marks: marks.size ? [...marks] : ['ap_no_key_list'] };
 }
 
 /** The n-th element of a Bloks script list body: a quoted string (returned) or any other expression (skipped, balanced). '' if it is not a string. */
