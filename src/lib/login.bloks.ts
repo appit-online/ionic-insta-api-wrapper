@@ -14,7 +14,7 @@ import { v4 as uuidv4 } from 'uuid';
 import * as forge from 'node-forge';
 import { HTTP } from '@awesome-cordova-plugins/http/ngx';
 import { DEFAULT_DEVICE_CONFIG, DeviceParams, deviceConfig, mergeDeviceParams } from '../device.config';
-import { bloksActionNames, classifyLoginResponse, describeResponse, extractCheckpointUrl, extractMaskedContactPoint, identifiersNear, InstaLoginError } from './errors';
+import { bloksActionNames, bloksScreenNames, classifyLoginResponse, describeResponse, extractCheckpointUrl, extractMaskedContactPoint, identifiersNear, InstaLoginError } from './errors';
 
 export type TwoFactorMethod = 'sms' | 'totp' | 'backup_code';
 
@@ -453,7 +453,10 @@ export class BloksLoginService {
     const code = classifyLoginResponse(rawStr, status, phase) || 'unknown';
     const url = code === 'checkpoint' ? extractCheckpointUrl(rawStr) : '';
 
-    return new InstaLoginError(code, `ig: ${phase} failed (${code})`, { checkpointUrl: url || undefined, status });
+    // an answer nothing recognised: keep a redacted description for the diagnosis log (readable sentences and screen names only)
+    const diagnosis = code === 'unknown' ? { hint: describeResponse(rawStr), actions: bloksScreenNames(rawStr) } : {};
+
+    return new InstaLoginError(code, `ig: ${phase} failed (${code})`, { checkpointUrl: url || undefined, status, ...diagnosis });
   }
 
   private requireContext(): void {

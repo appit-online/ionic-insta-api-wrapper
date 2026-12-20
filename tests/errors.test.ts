@@ -1,4 +1,4 @@
-import { extractMaskedContactPoint, identifiersNear, bloksActionNames, describeResponse, classifyLoginResponse, extractCheckpointUrl, InstaLoginError } from '../src/lib/errors';
+import { bloksScreenNames, extractMaskedContactPoint, identifiersNear, bloksActionNames, describeResponse, classifyLoginResponse, extractCheckpointUrl, InstaLoginError } from '../src/lib/errors';
 
 describe('classifyLoginResponse', () => {
   it('knows a wrong password', () => {
@@ -106,5 +106,14 @@ describe('identifiersNear (parameter names a screen gives to an action)', () => 
     expect(found).not.toContain('far_away_word');
     expect(found.some(f => /\d/.test(f))).toBe(false);
     expect(identifiersNear(raw, 'not_present')).toEqual([]);
+  });
+});
+
+
+describe('bloksScreenNames (screens an unrecognised answer refers to)', () => {
+  it('lists com.bloks.www identifiers once, lower-case', () => {
+    const raw = '{"a":"com.bloks.www.bloks.caa.login.async.send_login_request","b":"COM.BLOKS.WWW.caa.login.error_screen.","c":"com.bloks.www.bloks.caa.login.async.send_login_request","d":"hello world 123"}';
+    expect(bloksScreenNames(raw)).toEqual(['com.bloks.www.bloks.caa.login.async.send_login_request', 'com.bloks.www.caa.login.error_screen']);
+    expect(bloksScreenNames('')).toEqual([]);
   });
 });

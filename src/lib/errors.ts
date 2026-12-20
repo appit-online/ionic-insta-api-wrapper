@@ -24,8 +24,10 @@ export class InstaLoginError extends Error {
   readonly hint: string;
   /** names of the parameters a screen gives to the failing action (see identifiersNear), for the diagnosis log; [] when none */
   readonly params: string[];
+  /** identifiers of the screens/actions of an answer nothing recognised (com.bloks.www....), for the diagnosis log; [] when none */
+  readonly actions: string[];
 
-  constructor(code: InstaLoginErrorCode, message?: string, extra: { checkpointUrl?: string; status?: number; hint?: string; params?: string[] } = {}) {
+  constructor(code: InstaLoginErrorCode, message?: string, extra: { checkpointUrl?: string; status?: number; hint?: string; params?: string[]; actions?: string[] } = {}) {
     super(message || `ig: ${code}`);
     this.name = 'InstaLoginError';
     this.code = code;
@@ -33,6 +35,7 @@ export class InstaLoginError extends Error {
     this.status = extra.status;
     this.hint = extra.hint ?? '';
     this.params = extra.params ?? [];
+    this.actions = extra.actions ?? [];
     // ES2018 target: keep instanceof working for subclasses of Error
     Object.setPrototypeOf(this, InstaLoginError.prototype);
   }
@@ -102,6 +105,13 @@ export function describeResponse(raw: string): string {
  */
 export function bloksActionNames(raw: string): string[] {
   const names = String(raw || '').match(/com\.bloks\.www\.two_step_verification\.[a-z0-9_.]{2,80}/gi) ?? [];
+
+  return [...new Set(names.map(n => n.toLowerCase().replace(/\.+$/, '')))].slice(0, 12);
+}
+
+/** Identifiers of any Bloks screen or action an answer refers to ("com.bloks.www.…"): fixed names, no user data, at most 12. */
+export function bloksScreenNames(raw: string): string[] {
+  const names = String(raw || '').match(/com\.bloks\.www\.[a-z0-9_.]{3,100}/gi) ?? [];
 
   return [...new Set(names.map(n => n.toLowerCase().replace(/\.+$/, '')))].slice(0, 12);
 }
