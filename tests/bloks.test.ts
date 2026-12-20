@@ -83,6 +83,9 @@ describe('bloksExtractApContext', () => {
     // as a pair in a list, with characters like % and . in the token
     expect(bloksExtractApContext(`["ap.two_step_verification.entrypoint_async","context_data","${token}.%~"]`)).toBe(`${token}.%~`);
     expect(bloksExtractApContext(`{"context_data":"${token}"}`)).toBe('');
+    // Bloks script: a key list and a value list in the same order (as in the real answer of an accounts-center account)
+    expect(bloksExtractApContext(`"ap.two_step_verification.entrypoint_async" (f4i (dkc 'context_data' 'device_id' 'machine_id') (dkc '${token}' 'android-0011223344556677' 'abc-def'))`)).toBe(token);
+    expect(bloksExtractApContext(`\\"ap.two_step_verification.entrypoint_async\\" (f4i (dkc \\'machine_id\\' \\'context_data\\') (dkc \\'m1\\' \\'${token}\\'))`)).toBe(token);
     expect(bloksExtractApContext('')).toBe('');
   });
 });

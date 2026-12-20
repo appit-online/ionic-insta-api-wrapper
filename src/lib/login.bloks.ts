@@ -751,10 +751,26 @@ export function bloksExtractApContext(rawStr: string): string {
     return '';
   }
 
-  // the value right behind the name, as an object member ("context_data":"…") or as a pair in a list ("context_data","…")
-  const match = /context_data"\s*[:,]\s*"([^"\s]{30,})"/.exec(text);
+  // (1) as a JSON member or a pair in a list: "context_data":"…" / "context_data","…"
+  const member = /context_data"\s*[:,]\s*"([^"\s]{30,})"/.exec(text);
+  if (member) {
+    return member[1];
+  }
 
-  return match ? match[1] : '';
+  // (2) Bloks script: a dict is built from a list of keys and a list of values in the same order, e.g.
+  //     (f4i (dkc 'context_data' 'device_id' 'machine_id') (dkc '<context>' '<device>' '<machine>'))
+  const keys = /\(dkc\s+((?:'[^']*'\s*)+)\)\s*\(dkc\s+((?:'[^']*'\s*)+)\)/g;
+  let pair: RegExpExecArray | null;
+  while ((pair = keys.exec(text)) !== null) {
+    const names = pair[1].match(/'([^']*)'/g)?.map(k => k.slice(1, -1)) ?? [];
+    const values = pair[2].match(/'([^']*)'/g)?.map(v => v.slice(1, -1)) ?? [];
+    const at = names.indexOf('context_data');
+    if (at >= 0 && values[at] && values[at].length >= 30 && !/\s/.test(values[at])) {
+      return values[at];
+    }
+  }
+
+  return '';
 }
 
 export function bloksExtractScreenID(rawStr: string): string {
