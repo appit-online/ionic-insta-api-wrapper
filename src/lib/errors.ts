@@ -47,7 +47,7 @@ export class InstaLoginError extends Error {
 
 const RATE = ['rate_limit', 'rate limit', 'try again later', 'wait a few minutes', 'too many', 'throttl'];
 const LOCKED = ['account_disabled', 'disabled_account', 'has been disabled', 'has been suspended', 'account_suspended', 'account_locked', 'user_banned'];
-const CAPTCHA = ['recaptcha'];
+const CAPTCHA = ['recaptcha', 'text_captcha', 'anti_scripting'];
 const CHECKPOINT = ['checkpoint_required', 'challenge_required', 'checkpoint_url', 'suspicious_login', 'unusual_login', 'confirm_it_was_you', 'was this you', 'ig_challenge'];
 const BAD_PASSWORD = ['incorrect_password', 'password_incorrect', 'bad_password', 'invalid_password', 'wrong_password', 'password you entered is incorrect', 'password was incorrect'];
 const BAD_USER = ['invalid_user', 'user_not_found', 'invalid_username', "can't find an account", 'cannot_find_account'];

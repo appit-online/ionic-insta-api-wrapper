@@ -180,3 +180,13 @@ describe('captcha answers (accounts center)', () => {
     expect(extractCheckpointUrl('http://www.instagram.com/auth_platform/recaptcha/')).toBe('');
   });
 });
+
+
+describe('text captcha of the accounts center (anti_scripting.text_captcha)', () => {
+  it('is the error "captcha" too, so the app shows the same clear message instead of "unknown"', () => {
+    const answer = '{"x":"(com.bloks.www.ap.anti_scripting.text_captcha) (dkc \\"context_data\\" \\"show_close_button\\") (dkc \\"TOKEN|apas\\" false)"}';
+
+    expect(classifyLoginResponse(answer, 200, 'login')).toBe('captcha');
+    expect(classifyLoginResponse('{"a":"text_captcha"}', 200, 'login')).toBe('captcha');
+  });
+});
