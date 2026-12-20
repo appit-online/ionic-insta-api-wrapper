@@ -89,3 +89,34 @@ describe('bloksExtractApContext', () => {
     expect(bloksExtractApContext('')).toBe('');
   });
 });
+
+
+describe('bloksExtractApContext tolerant value list', () => {
+  const token = 'Zx9'.repeat(30);
+
+  it('reads the context even when other expressions sit between the strings or before them', () => {
+    const lead = `ap.two_step_verification.entrypoint_async (f4i (dkc 'context_data' 'device_id' 'machine_id')`;
+    expect(bloksExtractApContext(`${lead} (dkc '${token}' (ls.get 'x' 1) 'machine'))`)).toBe(token);
+    expect(bloksExtractApContext(`${lead} (dkc (ls.first 'a') '${token}'))`)).toBe(token);
+    // keys in another order
+    expect(bloksExtractApContext(`ap.two_step_verification.entrypoint_async (f4i (dkc 'machine_id' 'context_data') (dkc 'm1' '${token}'))`)).toBe(token);
+    // the fallback: a long quoted string right behind the key list
+    expect(bloksExtractApContext(`${lead} some_wrapper '${token}' 'dev')`)).toBe(token);
+    expect(bloksExtractApContext(`${lead} (dkc 'short' 'dev'))`)).toBe('');
+  });
+});
+
+describe('bloksExtractApContext with real JSON.stringify nesting', () => {
+  const token = 'AbC'.repeat(30);
+  const script = `(bk.action.core.Foo 205184459000001) '${token}' (f4i (dkc 'context_data' 'device_id' 'machine_id') (dkc '${token}' 'android-0011223344556677' 'abcd-ef')) com.bloks.www.ap.two_step_verification.entrypoint_async`;
+
+  it('finds the context in the script however deep the JSON string is nested', () => {
+    const once = JSON.stringify({ layout: { action: script } });
+    const twice = JSON.stringify({ a: JSON.stringify({ b: script }) });
+    const thrice = JSON.stringify({ a: JSON.stringify({ b: JSON.stringify({ c: script }) }) });
+
+    expect(bloksExtractApContext(once)).toBe(token);
+    expect(bloksExtractApContext(twice)).toBe(token);
+    expect(bloksExtractApContext(thrice)).toBe(token);
+  });
+});

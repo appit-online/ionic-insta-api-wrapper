@@ -759,15 +759,77 @@ export function bloksExtractApContext(rawStr: string): string {
 
   // (2) Bloks script: a dict is built from a list of keys and a list of values in the same order, e.g.
   //     (f4i (dkc 'context_data' 'device_id' 'machine_id') (dkc '<context>' '<device>' '<machine>'))
-  const keys = /\(dkc\s+((?:'[^']*'\s*)+)\)\s*\(dkc\s+((?:'[^']*'\s*)+)\)/g;
-  let pair: RegExpExecArray | null;
-  while ((pair = keys.exec(text)) !== null) {
-    const names = pair[1].match(/'([^']*)'/g)?.map(k => k.slice(1, -1)) ?? [];
-    const values = pair[2].match(/'([^']*)'/g)?.map(v => v.slice(1, -1)) ?? [];
+  //     The value list may hold other expressions between the strings, so it is read element by element.
+  const keyList = /\(dkc\s+((?:'[^']*'\s*)+)\)/g;
+  let found: RegExpExecArray | null;
+  while ((found = keyList.exec(text)) !== null) {
+    const names = found[1].match(/'([^']*)'/g)?.map(k => k.slice(1, -1)) ?? [];
     const at = names.indexOf('context_data');
-    if (at >= 0 && values[at] && values[at].length >= 30 && !/\s/.test(values[at])) {
-      return values[at];
+    if (at < 0) {
+      continue;
     }
+
+    const rest = text.slice(found.index + found[0].length);
+    const values = rest.match(/^\s*\(dkc\s+([\s\S]*)/);
+    if (values) {
+      const element = bloksScriptElement(values[1], at);
+      if (element.length >= 30 && !/\s/.test(element)) {
+        return element;
+      }
+    }
+
+    // (3) fallback: the first long quoted string right behind the key list is the context
+    const near = /'([^'\s]{30,})'/.exec(rest.slice(0, 600));
+    if (near) {
+      return near[1];
+    }
+  }
+
+  return '';
+}
+
+/** The n-th element of a Bloks script list body: a quoted string (returned) or any other expression (skipped, balanced). '' if it is not a string. */
+function bloksScriptElement(body: string, index: number): string {
+  let i = 0;
+  let seen = 0;
+  while (i < body.length) {
+    while (i < body.length && /\s/.test(body[i])) i++;
+    if (i >= body.length || body[i] === ')') return '';
+
+    let element = '';
+    let isString = false;
+    if (body[i] === "'") {
+      const end = body.indexOf("'", i + 1);
+      if (end < 0) return '';
+      element = body.slice(i + 1, end);
+      isString = true;
+      i = end + 1;
+    } else if (body[i] === '(') {
+      let depth = 0;
+      while (i < body.length) {
+        if (body[i] === "'") {
+          const end = body.indexOf("'", i + 1);
+          if (end < 0) return '';
+          i = end;
+        } else if (body[i] === '(') {
+          depth++;
+        } else if (body[i] === ')') {
+          depth--;
+          if (depth === 0) {
+            i++;
+            break;
+          }
+        }
+        i++;
+      }
+    } else {
+      while (i < body.length && !/[\s)]/.test(body[i])) i++;
+    }
+
+    if (seen === index) {
+      return isString ? element : '';
+    }
+    seen++;
   }
 
   return '';
