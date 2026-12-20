@@ -14,7 +14,7 @@ import { v4 as uuidv4 } from 'uuid';
 import * as forge from 'node-forge';
 import { HTTP } from '@awesome-cordova-plugins/http/ngx';
 import { DEFAULT_DEVICE_CONFIG, DeviceParams, deviceConfig, mergeDeviceParams } from '../device.config';
-import { bloksActionNames, bloksScreenNames, classifyLoginResponse, describeResponse, extractCheckpointUrl, extractMaskedContactPoint, identifiersNear, InstaLoginError } from './errors';
+import { bloksActionNames, bloksScreenNames, classifyLoginResponse, describeResponse, extractCheckpointUrl, extractMaskedContactPoint, identifiersNear, InstaLoginError, longValueKeys } from './errors';
 
 export type TwoFactorMethod = 'sms' | 'totp' | 'backup_code';
 
@@ -454,7 +454,14 @@ export class BloksLoginService {
     const url = code === 'checkpoint' ? extractCheckpointUrl(rawStr) : '';
 
     // an answer nothing recognised: keep a redacted description for the diagnosis log (readable sentences and screen names only)
-    const diagnosis = code === 'unknown' ? { hint: describeResponse(rawStr), actions: bloksScreenNames(rawStr) } : {};
+    const diagnosis = code === 'unknown'
+      ? {
+        hint: describeResponse(rawStr),
+        actions: bloksScreenNames(rawStr),
+        // what the unknown screen hands over: parameter names around its entry point, and the names of the long tokens (the context)
+        params: [...new Set([...identifiersNear(rawStr, 'entrypoint'), ...identifiersNear(rawStr, 'two_step_verification'), ...longValueKeys(rawStr)])].slice(0, 30),
+      }
+      : {};
 
     return new InstaLoginError(code, `ig: ${phase} failed (${code})`, { checkpointUrl: url || undefined, status, ...diagnosis });
   }

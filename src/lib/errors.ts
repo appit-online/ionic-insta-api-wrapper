@@ -117,6 +117,26 @@ export function bloksScreenNames(raw: string): string[] {
 }
 
 /**
+ * Names of the fields whose value is a long token (60+ characters of letters, digits, "-", "_", "+", "/", "="): the context or
+ * challenge handed from one screen to the next. Names only, never the value; at most 10. They show how a new kind of answer
+ * names the context the login has to send back.
+ */
+export function longValueKeys(raw: string): string[] {
+  const text = String(raw || '').replace(/\\"/g, '"');
+  const found: string[] = [];
+  const pattern = /([a-z][a-z0-9_]{2,60})"\s*[:,]\s*"[A-Za-z0-9_\-+/=]{60,}"/gi;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text)) !== null && found.length < 10) {
+    const name = match[1].toLowerCase();
+    if (!found.includes(name)) {
+      found.push(name);
+    }
+  }
+
+  return found;
+}
+
+/**
  * Names of the parameters a Bloks screen hands to an action: snake_case words within `radius` characters around the first
  * mention of `needle`. No values and no random-looking tokens (words with digits or very long parts are dropped), at most 30.
  * They show what a rejected call (FieldException) is missing: compare them with what the call sends.

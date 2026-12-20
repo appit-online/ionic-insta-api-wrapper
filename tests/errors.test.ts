@@ -1,4 +1,4 @@
-import { bloksScreenNames, extractMaskedContactPoint, identifiersNear, bloksActionNames, describeResponse, classifyLoginResponse, extractCheckpointUrl, InstaLoginError } from '../src/lib/errors';
+import { longValueKeys, bloksScreenNames, extractMaskedContactPoint, identifiersNear, bloksActionNames, describeResponse, classifyLoginResponse, extractCheckpointUrl, InstaLoginError } from '../src/lib/errors';
 
 describe('classifyLoginResponse', () => {
   it('knows a wrong password', () => {
@@ -115,5 +115,18 @@ describe('bloksScreenNames (screens an unrecognised answer refers to)', () => {
     const raw = '{"a":"com.bloks.www.bloks.caa.login.async.send_login_request","b":"COM.BLOKS.WWW.caa.login.error_screen.","c":"com.bloks.www.bloks.caa.login.async.send_login_request","d":"hello world 123"}';
     expect(bloksScreenNames(raw)).toEqual(['com.bloks.www.bloks.caa.login.async.send_login_request', 'com.bloks.www.caa.login.error_screen']);
     expect(bloksScreenNames('')).toEqual([]);
+  });
+});
+
+
+describe('longValueKeys (names of the fields that carry a long token)', () => {
+  it('returns the field names, once, never the token', () => {
+    const token = 'A'.repeat(70);
+    const raw = `{"a_context":"${token}","b":"short","c":{"challenge_context":"${token}"},"a_context2":"x"}`;
+    const found = longValueKeys(raw);
+
+    expect(found).toEqual(['a_context', 'challenge_context']);
+    expect(JSON.stringify(found)).not.toContain(token);
+    expect(longValueKeys('')).toEqual([]);
   });
 });
