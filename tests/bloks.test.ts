@@ -78,6 +78,10 @@ describe('bloksExtractApContext', () => {
     const token = 'Q'.repeat(60);
     expect(bloksExtractApContext(`{"a":"ap.two_step_verification.entrypoint_async","context_data":"${token}"}`)).toBe(token);
     expect(bloksExtractApContext(`{"a":"{\\"x\\":\\"ap.two_step_verification.entrypoint_async\\",\\"context_data\\":\\"${token}\\"}"}`)).toBe(token);
+    // nested twice (JSON inside JSON inside JSON): backslashes before the quotes pile up
+    expect(bloksExtractApContext(`{"a":"{\\\\\\"b\\\\\\":\\\\\\"ap.two_step_verification.entrypoint_async\\\\\\",\\\\\\"context_data\\\\\\":\\\\\\"${token}\\\\\\"}"}`)).toBe(token);
+    // as a pair in a list, with characters like % and . in the token
+    expect(bloksExtractApContext(`["ap.two_step_verification.entrypoint_async","context_data","${token}.%~"]`)).toBe(`${token}.%~`);
     expect(bloksExtractApContext(`{"context_data":"${token}"}`)).toBe('');
     expect(bloksExtractApContext('')).toBe('');
   });

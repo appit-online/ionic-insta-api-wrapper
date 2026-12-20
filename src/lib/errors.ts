@@ -26,8 +26,10 @@ export class InstaLoginError extends Error {
   readonly params: string[];
   /** identifiers of the screens/actions of an answer nothing recognised (com.bloks.www....), for the diagnosis log; [] when none */
   readonly actions: string[];
+  /** the structure around a key of an unrecognised answer, long tokens replaced by <T> (diagnosis); '' when none */
+  readonly shape: string;
 
-  constructor(code: InstaLoginErrorCode, message?: string, extra: { checkpointUrl?: string; status?: number; hint?: string; params?: string[]; actions?: string[] } = {}) {
+  constructor(code: InstaLoginErrorCode, message?: string, extra: { checkpointUrl?: string; status?: number; hint?: string; params?: string[]; actions?: string[]; shape?: string } = {}) {
     super(message || `ig: ${code}`);
     this.name = 'InstaLoginError';
     this.code = code;
@@ -36,6 +38,7 @@ export class InstaLoginError extends Error {
     this.hint = extra.hint ?? '';
     this.params = extra.params ?? [];
     this.actions = extra.actions ?? [];
+    this.shape = extra.shape ?? '';
     // ES2018 target: keep instanceof working for subclasses of Error
     Object.setPrototypeOf(this, InstaLoginError.prototype);
   }
@@ -114,6 +117,24 @@ export function bloksScreenNames(raw: string): string[] {
   const names = String(raw || '').match(/com\.bloks\.www\.[a-z0-9_.]{3,100}/gi) ?? [];
 
   return [...new Set(names.map(n => n.toLowerCase().replace(/\.+$/, '')))].slice(0, 12);
+}
+
+/**
+ * The text around the first mention of `needle`, `radius` characters to each side, with every long word (20+ characters of
+ * letters, digits and token symbols) replaced by "<T>": the structure (quotes, escaping, separators, field order) stays, values
+ * do not. At most 240 characters; '' when the needle is missing. For the diagnosis of an answer in an unknown shape.
+ */
+export function shapeAround(raw: string, needle: string, radius = 90): string {
+  const text = String(raw || '');
+  const at = text.indexOf(needle);
+  if (at < 0) {
+    return '';
+  }
+
+  return text
+    .slice(Math.max(0, at - radius), at + needle.length + radius)
+    .replace(/[A-Za-z0-9_\-+/=.%~]{20,}/g, m => (/^[a-z_.]+$/.test(m) && m.length < 40 ? m : '<T>'))
+    .slice(0, 240);
 }
 
 /**

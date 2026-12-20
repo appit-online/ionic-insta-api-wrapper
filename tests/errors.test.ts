@@ -1,4 +1,4 @@
-import { longValueKeys, bloksScreenNames, extractMaskedContactPoint, identifiersNear, bloksActionNames, describeResponse, classifyLoginResponse, extractCheckpointUrl, InstaLoginError } from '../src/lib/errors';
+import { shapeAround, longValueKeys, bloksScreenNames, extractMaskedContactPoint, identifiersNear, bloksActionNames, describeResponse, classifyLoginResponse, extractCheckpointUrl, InstaLoginError } from '../src/lib/errors';
 
 describe('classifyLoginResponse', () => {
   it('knows a wrong password', () => {
@@ -128,5 +128,18 @@ describe('longValueKeys (names of the fields that carry a long token)', () => {
     expect(found).toEqual(['a_context', 'challenge_context']);
     expect(JSON.stringify(found)).not.toContain(token);
     expect(longValueKeys('')).toEqual([]);
+  });
+});
+
+
+describe('shapeAround (structure around a key, values removed)', () => {
+  it('keeps quotes, escaping and separators, replaces long tokens', () => {
+    const token = 'T'.repeat(70);
+    const shape = shapeAround(`{"x":"{\\"context_data\\":\\"${token}\\",\\"device_id\\":\\"ab\\"}"}`, 'context_data');
+
+    expect(shape).toContain('context_data');
+    expect(shape).toContain('<T>');
+    expect(shape).not.toContain(token);
+    expect(shapeAround('nothing', 'context_data')).toBe('');
   });
 });

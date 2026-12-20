@@ -14,7 +14,7 @@ import { v4 as uuidv4 } from 'uuid';
 import * as forge from 'node-forge';
 import { HTTP } from '@awesome-cordova-plugins/http/ngx';
 import { DEFAULT_DEVICE_CONFIG, DeviceParams, deviceConfig, mergeDeviceParams } from '../device.config';
-import { bloksActionNames, bloksScreenNames, classifyLoginResponse, describeResponse, extractCheckpointUrl, extractMaskedContactPoint, identifiersNear, InstaLoginError, longValueKeys } from './errors';
+import { bloksActionNames, bloksScreenNames, classifyLoginResponse, describeResponse, extractCheckpointUrl, extractMaskedContactPoint, identifiersNear, InstaLoginError, longValueKeys, shapeAround } from './errors';
 
 export type TwoFactorMethod = 'sms' | 'totp' | 'backup_code';
 
@@ -490,6 +490,7 @@ export class BloksLoginService {
         actions: bloksScreenNames(rawStr),
         // what the unknown screen hands over: parameter names around its entry point, and the names of the long tokens (the context)
         params: [...new Set([...identifiersNear(rawStr, 'entrypoint'), ...identifiersNear(rawStr, 'two_step_verification'), ...longValueKeys(rawStr)])].slice(0, 30),
+        shape: shapeAround(rawStr, 'context_data'),
       }
       : {};
 
@@ -744,12 +745,14 @@ export function bloksExtract2FAContext(rawStr: string): string {
  * "ap.two_step_verification.entrypoint_async". '' when the answer is not of that kind.
  */
 export function bloksExtractApContext(rawStr: string): string {
-  const text = String(rawStr || '').replace(/\\"/g, '"');
+  // Bloks answers nest JSON in strings, sometimes several levels deep: drop every backslash so quotes are plain quotes
+  const text = String(rawStr || '').replace(/\\/g, '');
   if (!text.includes('ap.two_step_verification.entrypoint_async')) {
     return '';
   }
 
-  const match = /context_data"\s*[:,]\s*"([A-Za-z0-9_\-+/=.]{30,})"/.exec(text);
+  // the value right behind the name, as an object member ("context_data":"…") or as a pair in a list ("context_data","…")
+  const match = /context_data"\s*[:,]\s*"([^"\s]{30,})"/.exec(text);
 
   return match ? match[1] : '';
 }
