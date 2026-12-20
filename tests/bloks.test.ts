@@ -3,6 +3,7 @@ jest.mock('@awesome-cordova-plugins/http/ngx', () => ({ HTTP: class {} }));
 import {
   bloksExtract2FAContext,
   bloksExtractSession,
+  bloksExtractApContext,
   detectTwoFactorMethods,
   extractPhoneHint,
   sessionHeaders,
@@ -68,5 +69,16 @@ describe('2FA helpers', () => {
   it('reads a masked phone hint', () => {
     expect(extractPhoneHint('text sent to ** *** **12 now')).toContain('12');
     expect(extractPhoneHint('nothing here')).toBe('');
+  });
+});
+
+
+describe('bloksExtractApContext', () => {
+  it('reads context_data of an accounts-center entry point answer, escaped or not, else nothing', () => {
+    const token = 'Q'.repeat(60);
+    expect(bloksExtractApContext(`{"a":"ap.two_step_verification.entrypoint_async","context_data":"${token}"}`)).toBe(token);
+    expect(bloksExtractApContext(`{"a":"{\\"x\\":\\"ap.two_step_verification.entrypoint_async\\",\\"context_data\\":\\"${token}\\"}"}`)).toBe(token);
+    expect(bloksExtractApContext(`{"context_data":"${token}"}`)).toBe('');
+    expect(bloksExtractApContext('')).toBe('');
   });
 });

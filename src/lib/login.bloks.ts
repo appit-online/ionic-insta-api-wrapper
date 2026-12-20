@@ -162,12 +162,42 @@ export class BloksLoginService {
       return { twoFactorRequired: true, twoFactorMethods: methods, phoneHint: extractPhoneHint(rawStr) };
     }
 
+    // Some accounts are sent through the accounts-center variant of the verification ("ap.two_step_verification.entrypoint_async")
+    // with its own context field ("context_data"): follow that entry point like the app does, then the usual flow can go on.
+    const apContext = bloksExtractApContext(rawStr);
+    if (apContext) {
+      return this.followApEntrypoint(apContext);
+    }
+
     const session = bloksExtractSession(rawStr, resp.headers);
     if (!session) {
       throw this.errorFrom(rawStr, resp.status, 'login');
     }
 
     return session;
+  }
+
+  /** The entry point of the accounts-center verification; its answer should carry the usual two-step context. */
+  private async followApEntrypoint(context: string): Promise<BloksLoginResult> {
+    const resp = await this.bloksRequest(
+      'bloks/apps/com.bloks.www.ap.two_step_verification.entrypoint_async/',
+      {
+        client_input_params: { device_id: this.androidDeviceId, machine_id: uuidv4() },
+        server_params: { context_data: context, device_id: this.androidDeviceId, machine_id: uuidv4() },
+      },
+      'IgApi: bloks/async_action/com.bloks.www.ap.two_step_verification.entrypoint_async/',
+    );
+    const raw = JSON.stringify(resp.body);
+    const ctx = bloksExtract2FAContext(raw);
+    if (ctx) {
+      this.bloks2FAContext = ctx;
+      this.bloks2FAScreenID = bloksExtractScreenID(raw);
+
+      return { twoFactorRequired: true, twoFactorMethods: detectTwoFactorMethods(raw), phoneHint: extractPhoneHint(raw) };
+    }
+
+    // still unknown: the error carries the readable description, screen names and parameter names of THIS answer (diagnosis)
+    throw this.errorFrom(raw, resp.status, 'login');
   }
 
   /**
@@ -707,6 +737,21 @@ export function bloksExtract2FAContext(rawStr: string): string {
     }
   }
   return '';
+}
+
+/**
+ * The context of the accounts-center verification: the long token behind "context_data" in an answer that names
+ * "ap.two_step_verification.entrypoint_async". '' when the answer is not of that kind.
+ */
+export function bloksExtractApContext(rawStr: string): string {
+  const text = String(rawStr || '').replace(/\\"/g, '"');
+  if (!text.includes('ap.two_step_verification.entrypoint_async')) {
+    return '';
+  }
+
+  const match = /context_data"\s*[:,]\s*"([A-Za-z0-9_\-+/=.]{30,})"/.exec(text);
+
+  return match ? match[1] : '';
 }
 
 export function bloksExtractScreenID(rawStr: string): string {

@@ -105,6 +105,28 @@ describe('sign in', () => {
   });
 });
 
+describe('accounts-center verification (ap.two_step_verification)', () => {
+  const AP = 'ap.two_step_verification.entrypoint_async';
+  const apToken = 'Z'.repeat(80);
+  const apAnswer = { layout: `"com.bloks.www.${AP}" "server_params":{"context_data":"${apToken}","device_id":"x"}` };
+
+  it('an answer that points to the accounts-center entry point is followed and gives the usual two-step context', async () => {
+    setup({ [LOGIN]: [{ data: apAnswer }], [AP]: [{ data: { layout: `"two_step_verification_context":"${ctx}"${pad} sms totp` } }] });
+    const r = await service().login('mia', 'pw');
+
+    expect(r.twoFactorRequired).toBe(true);
+    expect(count(AP)).toBe(1);
+  });
+
+  it('if the entry point answers with something unknown, the error carries the diagnosis of that answer', async () => {
+    setup({ [LOGIN]: [{ data: apAnswer }], [AP]: [{ data: { layout: '"com.bloks.www.ap.two_step_verification.screen_x" "context_data_next":"' + 'Y'.repeat(80) + '"' } }] });
+    const e = await fails(service().login('mia', 'pw'));
+
+    expect(e.code).toBe('unknown');
+    expect(e.actions).toContain('com.bloks.www.ap.two_step_verification.screen_x');
+  });
+});
+
 describe('2FA', () => {
   async function startTwoFactor(svc = service()) {
     setup({ [LOGIN]: [{ data: twoFactorAnswer }], [ENTRY]: [{ data: { layout: `"two_step_verification_context":"${ctx}"${pad}` } }], [PICK]: [{ data: { layout: `sent ** *** **12 "two_step_verification_context":"${ctx}"${pad}` } }] });
