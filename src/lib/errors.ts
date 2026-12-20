@@ -112,6 +112,26 @@ export function bloksActionNames(raw: string): string[] {
   return [...new Set(names.map(n => n.toLowerCase().replace(/\.+$/, '')))].slice(0, 12);
 }
 
+/**
+ * Readable texts of a Bloks script (the quoted strings that look like a sentence: letters, spaces, basic punctuation, 3+ words),
+ * up to 8, for the diagnosis of a screen that is not known yet ("Check your email" ...). Tokens and ids never look like this.
+ */
+export function screenTexts(raw: string): string[] {
+  const text = String(raw || '').replace(/\\/g, '');
+  const out: string[] = [];
+  for (const m of text.matchAll(/["']([A-Za-z][A-Za-z ,.'!?:-]{11,140})["']/g)) {
+    const t = m[1].trim();
+    if ((t.match(/ /g)?.length ?? 0) >= 2 && !out.includes(t)) {
+      out.push(t);
+    }
+    if (out.length >= 8) {
+      break;
+    }
+  }
+
+  return out;
+}
+
 /** Identifiers of any Bloks screen or action an answer refers to ("com.bloks.www.…"): fixed names, no user data, at most 12. */
 export function bloksScreenNames(raw: string): string[] {
   const names = String(raw || '').match(/com\.bloks\.www\.[a-z0-9_.]{3,100}/gi) ?? [];

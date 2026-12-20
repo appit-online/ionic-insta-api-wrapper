@@ -1,4 +1,4 @@
-import { shapeAround, longValueKeys, bloksScreenNames, extractMaskedContactPoint, identifiersNear, bloksActionNames, describeResponse, classifyLoginResponse, extractCheckpointUrl, InstaLoginError } from '../src/lib/errors';
+import { screenTexts, shapeAround, longValueKeys, bloksScreenNames, extractMaskedContactPoint, identifiersNear, bloksActionNames, describeResponse, classifyLoginResponse, extractCheckpointUrl, InstaLoginError } from '../src/lib/errors';
 
 describe('classifyLoginResponse', () => {
   it('knows a wrong password', () => {
@@ -153,5 +153,15 @@ describe('shapeAround shows the structure behind a very long token', () => {
     expect(shape).toContain("(dkc '<T>' 'dev'");
     expect(shape).toContain('after_marker');
     expect(shape.length).toBeLessThanOrEqual(520);
+  });
+});
+
+
+describe('screenTexts (readable sentences of a screen)', () => {
+  it('keeps sentences with three words or more, once, no tokens or ids', () => {
+    const raw = `(bk.text "Check your email" ) (x "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789") (y 'Enter the code we sent') (z "short") (a "Check your email")`;
+
+    expect(screenTexts(raw)).toEqual(['Check your email', 'Enter the code we sent']);
+    expect(screenTexts('')).toEqual([]);
   });
 });
