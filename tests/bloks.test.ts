@@ -120,3 +120,15 @@ describe('bloksExtractApContext with real JSON.stringify nesting', () => {
     expect(bloksExtractApContext(thrice)).toBe(token);
   });
 });
+
+
+describe('bloksExtractApContext with a very long context (as in the browser capture, 1200+ characters)', () => {
+  it('finds a context of 1500 characters in the key/value script and in JSON-in-JSON', () => {
+    const token = 'AWS_' + 'yIAF-wTf_p'.repeat(150);
+    const script = `(eud 210345493400001) '${token}' (f4i (dkc 'context_data' 'device_id' 'machine_id') (dkc '${token}' 'android-0011223344556677' 'abcd-ef')) ap.two_step_verification.entrypoint_async`;
+
+    expect(token.length).toBeGreaterThan(1200);
+    expect(bloksExtractApContext(script)).toBe(token);
+    expect(bloksExtractApContext(JSON.stringify({ a: JSON.stringify({ b: script }) }))).toBe(token);
+  });
+});

@@ -122,7 +122,7 @@ export function bloksScreenNames(raw: string): string[] {
 /**
  * The text around the first mention of `needle`, `radius` characters to each side, with every long word (20+ characters of
  * letters, digits and token symbols) replaced by "<T>": the structure (quotes, escaping, separators, field order) stays, values
- * do not. At most 520 characters; '' when the needle is missing. For the diagnosis of an answer in an unknown shape.
+ * do not. At most 520 characters (`radius` on each side of the needle, measured after the shortening); '' when the needle is missing. For the diagnosis of an answer in an unknown shape.
  */
 export function shapeAround(raw: string, needle: string, radius = 90): string {
   const text = String(raw || '');
@@ -131,10 +131,14 @@ export function shapeAround(raw: string, needle: string, radius = 90): string {
     return '';
   }
 
-  return text
-    .slice(Math.max(0, at - radius), at + needle.length + radius)
-    .replace(/[A-Za-z0-9_\-+/=.%~]{20,}/g, m => (/^[a-z_.]+$/.test(m) && m.length < 40 ? m : '<T>'))
-    .slice(0, 520);
+  // Shorten the long tokens of a wide window FIRST, then cut around the needle: a token of 1000+ characters must not use up the
+  // window (the structure behind it is what the diagnosis is about).
+  const wide = text
+    .slice(Math.max(0, at - 4000), at + needle.length + 4000)
+    .replace(/[A-Za-z0-9_\-+/=.%~]{20,}/g, m => (/^[a-z_.]+$/.test(m) && m.length < 40 ? m : '<T>'));
+  const where = wide.indexOf(needle);
+
+  return wide.slice(Math.max(0, where - radius), where + needle.length + radius).slice(0, 520);
 }
 
 /**

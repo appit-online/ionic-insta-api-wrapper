@@ -143,3 +143,15 @@ describe('shapeAround (structure around a key, values removed)', () => {
     expect(shapeAround('nothing', 'context_data')).toBe('');
   });
 });
+
+
+describe('shapeAround shows the structure behind a very long token', () => {
+  it('keeps what follows a 1500 character token', () => {
+    const token = 'Q'.repeat(1500);
+    const shape = shapeAround(`(f4i (dkc 'context_data' 'device_id') (dkc '${token}' 'dev' (ls.get 'x')) after_marker)`, 'context_data', 200);
+
+    expect(shape).toContain("(dkc '<T>' 'dev'");
+    expect(shape).toContain('after_marker');
+    expect(shape.length).toBeLessThanOrEqual(520);
+  });
+});

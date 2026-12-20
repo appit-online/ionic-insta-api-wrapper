@@ -493,7 +493,7 @@ export class BloksLoginService {
         // what the unknown screen hands over: parameter names around its entry point, and the names of the long tokens (the context)
         // `marks` say which path the answer took (e.g. ap_context_not_found, ap_followed), the rest are names from the answer
         params: [...new Set([...marks, ...identifiersNear(rawStr, 'entrypoint'), ...identifiersNear(rawStr, 'two_step_verification'), ...longValueKeys(rawStr)])].slice(0, 30),
-        shape: shapeAround(rawStr, 'context_data', 240),
+        shape: shapeAround(rawStr, 'context_data', 250),
       }
       : {};
 
