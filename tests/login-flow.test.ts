@@ -124,6 +124,19 @@ describe('accounts-center verification (ap.two_step_verification)', () => {
 
     expect(e.code).toBe('unknown');
     expect(e.actions).toContain('com.bloks.www.ap.two_step_verification.screen_x');
+    expect(e.params).toContain('ap_followed');
+  });
+});
+
+describe('accounts-center verification diagnosis marks', () => {
+  const AP = 'ap.two_step_verification.entrypoint_async';
+
+  it('an answer that names the entry point but whose context cannot be read says ap_context_not_found', async () => {
+    setup({ [LOGIN]: [{ data: { layout: `"com.bloks.www.${AP}" "context_data":"short"` } }] });
+    const e = await fails(service().login('mia', 'pw'));
+
+    expect(e.code).toBe('unknown');
+    expect(e.params).toContain('ap_context_not_found');
   });
 });
 

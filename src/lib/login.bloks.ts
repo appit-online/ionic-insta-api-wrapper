@@ -171,7 +171,9 @@ export class BloksLoginService {
 
     const session = bloksExtractSession(rawStr, resp.headers);
     if (!session) {
-      throw this.errorFrom(rawStr, resp.status, 'login');
+      // the answer names the accounts-center entry point but its context could not be read: say so in the diagnosis
+      const apMentioned = rawStr.includes('ap.two_step_verification.entrypoint_async');
+      throw this.errorFrom(rawStr, resp.status, 'login', apMentioned ? ['ap_context_not_found'] : []);
     }
 
     return session;
@@ -197,7 +199,7 @@ export class BloksLoginService {
     }
 
     // still unknown: the error carries the readable description, screen names and parameter names of THIS answer (diagnosis)
-    throw this.errorFrom(raw, resp.status, 'login');
+    throw this.errorFrom(raw, resp.status, 'login', ['ap_followed']);
   }
 
   /**
@@ -479,7 +481,7 @@ export class BloksLoginService {
     return new InstaLoginError(known || (status <= 0 || status >= 500 ? 'network' : 'unknown'), `ig: http ${status}`, { status });
   }
 
-  private errorFrom(rawStr: string, status: number, phase: 'login' | 'twoFactor'): InstaLoginError {
+  private errorFrom(rawStr: string, status: number, phase: 'login' | 'twoFactor', marks: string[] = []): InstaLoginError {
     const code = classifyLoginResponse(rawStr, status, phase) || 'unknown';
     const url = code === 'checkpoint' ? extractCheckpointUrl(rawStr) : '';
 
@@ -489,8 +491,9 @@ export class BloksLoginService {
         hint: describeResponse(rawStr),
         actions: bloksScreenNames(rawStr),
         // what the unknown screen hands over: parameter names around its entry point, and the names of the long tokens (the context)
-        params: [...new Set([...identifiersNear(rawStr, 'entrypoint'), ...identifiersNear(rawStr, 'two_step_verification'), ...longValueKeys(rawStr)])].slice(0, 30),
-        shape: shapeAround(rawStr, 'context_data'),
+        // `marks` say which path the answer took (e.g. ap_context_not_found, ap_followed), the rest are names from the answer
+        params: [...new Set([...marks, ...identifiersNear(rawStr, 'entrypoint'), ...identifiersNear(rawStr, 'two_step_verification'), ...longValueKeys(rawStr)])].slice(0, 30),
+        shape: shapeAround(rawStr, 'context_data', 240),
       }
       : {};
 
