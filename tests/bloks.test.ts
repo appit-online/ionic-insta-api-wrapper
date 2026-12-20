@@ -172,3 +172,16 @@ describe('analyzeApContext marks say where reading failed', () => {
     expect(analyzeApContext(`${lead} (f4i (dkc 'context_data') (dkc '${token}'))`)).toEqual({ context: token, marks: [] });
   });
 });
+
+
+describe('bloksExtractApContext with double quotes (the real answer quotes the names with ")', () => {
+  const token = 'AWS_' + 'yIAF-wTf_p'.repeat(150);
+  const script = `(eud 11607121100001) "${token}" (f4i (dkc "context_data" "device_id" "machine_id") (dkc "${token}|apas" "android-0011223344556677" "abcd")) (f4i (dkc "family_device_id" "auth_secure_device_id") (dkc (fxl) "")) "current-screen" ap.two_step_verification.entrypoint_async`;
+
+  it('reads the context out of the script with " and with \\" (JSON-in-JSON), the token keeps its suffix', () => {
+    expect(bloksExtractApContext(script)).toBe(token + '|apas');
+    expect(bloksExtractApContext(script.replace(/"/g, '\\"'))).toBe(token + '|apas');
+    expect(bloksExtractApContext(JSON.stringify({ a: JSON.stringify({ b: script }) }))).toBe(token + '|apas');
+    expect(analyzeApContext(script).marks).toEqual([]);
+  });
+});

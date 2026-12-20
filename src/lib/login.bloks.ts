@@ -772,10 +772,10 @@ export function analyzeApContext(rawStr: string): { context: string; marks: stri
   //     (f4i (dkc 'context_data' 'device_id' 'machine_id') (dkc '<context>' '<device>' '<machine>'))
   //     The value list may hold other expressions between the strings, so it is read element by element.
   const marks = new Set<string>();
-  const keyList = /\(dkc\s+((?:'[^']*'\s*)+)\)/g;
+  const keyList = /\(dkc\s+((?:(?:'[^']*'|"[^"]*")\s*)+)\)/g;
   let found: RegExpExecArray | null;
   while ((found = keyList.exec(text)) !== null) {
-    const names = found[1].match(/'([^']*)'/g)?.map(k => k.slice(1, -1)) ?? [];
+    const names = found[1].match(/'[^']*'|"[^"]*"/g)?.map(k => k.slice(1, -1)) ?? [];
     const at = names.indexOf('context_data');
     if (at < 0) {
       continue;
@@ -799,7 +799,7 @@ export function analyzeApContext(rawStr: string): { context: string; marks: stri
     }
 
     // (3) fallback: the first long quoted string right behind the key list is the context
-    const near = /'([^'\s]{30,})'/.exec(rest.slice(0, 4000));
+    const near = /['"]([^'"\s]{30,})['"]/.exec(rest.slice(0, 4000));
     if (near) {
       return { context: near[1], marks: [] };
     }
@@ -819,8 +819,8 @@ function bloksScriptElement(body: string, index: number): string {
 
     let element = '';
     let isString = false;
-    if (body[i] === "'") {
-      const end = body.indexOf("'", i + 1);
+    if (body[i] === "'" || body[i] === '"') {
+      const end = body.indexOf(body[i], i + 1);
       if (end < 0) return '';
       element = body.slice(i + 1, end);
       isString = true;
@@ -828,8 +828,8 @@ function bloksScriptElement(body: string, index: number): string {
     } else if (body[i] === '(') {
       let depth = 0;
       while (i < body.length) {
-        if (body[i] === "'") {
-          const end = body.indexOf("'", i + 1);
+        if (body[i] === "'" || body[i] === '"') {
+          const end = body.indexOf(body[i], i + 1);
           if (end < 0) return '';
           i = end;
         } else if (body[i] === '(') {
